@@ -74,6 +74,15 @@ site once, for every later session:
 open -a "Google Chrome" --args --user-data-dir="$HOME/.local/share/open-browser-use/chrome"
 ```
 
+Chrome deletes every cookie it cannot decrypt, so one start without access to
+the keychain signs every profile out of everything. Each cold start therefore
+first copies each profile's `Cookies`, `Web Data`, `Login Data` and
+`Preferences` to `~/.local/share/open-browser-use/login-backups/`, keeping the
+last five copies and each profile's newest one holding a Google login, and
+warns when a profile's Google login has gone since the previous start. To put
+the logins back, quit the agent Chrome and run `open-browser-use restore-login`:
+each profile without a Google login gets its newest copy that has one.
+
 ### Personal and work logins
 
 To keep two sets of accounts apart (a personal and a company Cloudflare, say),
