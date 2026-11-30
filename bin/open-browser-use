@@ -5,6 +5,7 @@
 #   open-browser-use restart [--force]  quit and relaunch it
 #   open-browser-use window PROFILE     open a window of a Chrome profile (agent_helpers.py does this)
 #   open-browser-use reap               clean up after ended sessions (../libexec/reap.py)
+#   open-browser-use restore-login      put back logins a start saved and Chrome has since lost (backup_logins)
 #
 # PROFILE is a name from Chrome's profile menu ("Work"). A cold start opens the
 # one in OBU_PROFILE, set by the wrapper (docs/profiles.md), else the last used.
@@ -31,11 +32,12 @@ ENDPOINT="http://127.0.0.1:$PORT/json/version"
 REPO="$(dirname "$(dirname "$(realpath "$0")")")"
 EXTENSION="${OBU_EXTENSION:-$REPO/extension}"
 BH_PY="$HOME/.local/share/uv/tools/browser-harness/bin/python3"
+BACKUPS="${OBU_LOGIN_BACKUPS:-$(dirname "$DATA")/login-backups}"
 
-usage() { echo "usage: open-browser-use [start | restart [--force] | window PROFILE | reap | --version]" >&2; exit 2; }
+usage() { echo "usage: open-browser-use [start | restart [--force] | window PROFILE | reap | restore-login | --version]" >&2; exit 2; }
 case "${1:-start}" in
   --version) sed -n 's/.*"version": *"\([^"]*\)".*/open-browser-use \1/p' "$REPO/extension/manifest.json"; exit 0 ;;
-  start|restart) ;;
+  start|restart|restore-login) ;;
   window) [ -n "${2:-}" ] || usage ;;
   reap) [ -x "$BH_PY" ] || exit 0; exec "$BH_PY" -I "$REPO/libexec/reap.py" ;;
   *) usage ;;
@@ -104,6 +106,76 @@ print(dirs[0] if name else profiles.get("last_used", "Default"))
 PY
 }
 
+# Chrome deletes every cookie it cannot decrypt (net/extras/sqlite/
+# sqlite_persistent_cookie_store.cc). On 2026-11-28 a relaunch in the middle of
+# a shutdown, most likely unable to read the keychain, took every Google and
+# Chrome login of both profiles that way. So each cold start first copies the
+# login state of every profile, keeps the last five copies and each profile's newest one
+# holding a Google login, and says when a Google login is gone.
+LOGIN_FILES="Cookies
+Web Data
+Login Data
+Preferences"
+
+google_logins() {
+  sqlite3 -readonly "$1/Cookies" "SELECT count(*) FROM cookies WHERE host_key = '.google.com' AND name = 'SID'" 2>/dev/null || echo 0
+}
+
+# The newest copy holding a Google login of this profile directory.
+newest_with_login() {
+  for copy in $(ls -1r "$BACKUPS" 2>/dev/null); do
+    [ "$(google_logins "$BACKUPS/$copy/$1")" -gt 0 ] && { echo "$copy"; return; }
+  done
+  return 1
+}
+
+profiles() { for cookies in "$DATA"/*/Cookies; do [ -e "$cookies" ] && basename "$(dirname "$cookies")"; done; }
+
+profile_name() { plutil -extract "profile.info_cache.$1.name" raw "$DATA/Local State" 2>/dev/null || echo "$1"; }
+
+backup_logins() {
+  mkdir -p "$BACKUPS" && chmod 700 "$BACKUPS"
+  last=$(ls -1r "$BACKUPS" | head -1)
+  copy="$BACKUPS/$(date +%Y%m%d-%H%M%S)"
+  profiles | while IFS= read -r profile; do
+    mkdir -p "$copy/$profile"
+    echo "$LOGIN_FILES" | while IFS= read -r f; do
+      for g in "$DATA/$profile/$f" "$DATA/$profile/$f-journal"; do [ -e "$g" ] && cp -p "$g" "$copy/$profile/"; done
+    done
+    [ -n "$last" ] || continue
+    before=$(google_logins "$BACKUPS/$last/$profile")
+    [ "$before" -gt 0 ] && [ "$(google_logins "$copy/$profile")" -eq 0 ] &&
+      echo "open-browser-use: the Chrome profile \"$(profile_name "$profile")\" had $before Google login(s) at the last start and has none now.
+  Unless they were signed out on purpose: quit the agent Chrome, then run open-browser-use restore-login" >&2
+  done
+  keep=$(profiles | while IFS= read -r profile; do newest_with_login "$profile"; done)
+  ls -1r "$BACKUPS" | tail -n +6 | while read -r old; do
+    echo "$keep" | grep -qx "$old" || rm -rf "${BACKUPS:?}/$old"
+  done
+}
+
+# restore-login: give each profile that has no Google login the login state of
+# its newest copy holding one. Only while Chrome is down, as it rewrites these
+# files on exit.
+if [ "$1" = "restore-login" ]; then
+  if alive || pgrep -qf "user-data-dir=$DATA"; then
+    echo "open-browser-use: quit the agent Chrome first (⌘Q in it)" >&2; exit 1
+  fi
+  restored=$(profiles | while IFS= read -r profile; do
+    [ "$(google_logins "$DATA/$profile")" -eq 0 ] || continue
+    copy=$(newest_with_login "$profile") || continue
+    echo "$LOGIN_FILES" | while IFS= read -r f; do
+      rm -f "$DATA/$profile/$f-journal"
+      for g in "$BACKUPS/$copy/$profile/$f" "$BACKUPS/$copy/$profile/$f-journal"; do [ -e "$g" ] && cp -p "$g" "$DATA/$profile/"; done
+    done
+    echo "open-browser-use: restored the logins of \"$(profile_name "$profile")\" saved at $copy"
+  done)
+  [ -n "$restored" ] || { echo "open-browser-use: no profile without a Google login has a copy with one in $BACKUPS" >&2; exit 1; }
+  echo "$restored
+  open-browser-use start opens Chrome with them"
+  exit 0
+fi
+
 # window PROFILE: on a running Chrome, which then comes to the front: neither
 # `open -g` nor any launch flag keeps it back (Chrome 156, 2026-11-05).
 if [ "$1" = "window" ]; then
@@ -166,6 +238,7 @@ fi
 
 # The user may have closed every window; Chrome keeps running without one.
 alive && { ensure_window 1; exit 0; }
+backup_logins
 
 # Which profile to open: the session's, else the last used, so a profile the
 # user switched to (2026-10-11: Default deleted, signed in as Profile 2) keeps
