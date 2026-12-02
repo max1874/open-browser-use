@@ -28,8 +28,9 @@ setInterval(() => chrome.runtime.getPlatformInfo(), 20e3);
 // agent_helpers.py checks this before calling in and runs chrome.runtime.reload()
 // on a mismatch: after a reload via CDP, Chrome can keep running the previous
 // worker script even though the manifest is new (seen 2026-10-10, Chrome 154).
-// Bump it with agent_helpers.py's _GROUPS_API whenever the functions change.
-self.bhApi = 11;
+// Bump it with agent_helpers.py's _GROUPS_API whenever the extension's code
+// changes: the reload is also what brings a new content script.
+self.bhApi = 12;
 
 const COLORS = ["blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
 

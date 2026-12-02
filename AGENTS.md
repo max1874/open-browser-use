@@ -3,7 +3,9 @@
 Read README.md and docs/design.md before editing. This is a layer on
 browser-harness, not a replacement: extend its own mechanisms (the
 `agent_helpers.py` extension point, the `BU_NAME`/`BU_CDP_URL` variables) before
-touching the fork, and keep fork patches to what the helpers process cannot reach.
+asking upstream for a change. There is no fork any more (docs/design.md,
+"Upstream settings"); a new upstream release is taken by bumping `BH_VERSION` in
+install.sh after running the product on it.
 
 - The user's screen is not ours. Nothing activates a tab or raises Chrome unless
   the user has to act there. A timeout or a hidden-tab quirk is not a reason to.

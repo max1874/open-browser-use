@@ -1,7 +1,7 @@
 #!/bin/sh
 # install.sh — set up (or repair) open-browser-use on this Mac. Idempotent.
 #
-#   1. browser-harness itself (the max1874 fork, branch max) as a uv tool
+#   1. browser-harness itself (upstream, a pinned release) as a uv tool
 #   2. ~/.local/bin/{browser-harness,open-browser-use} -> this repo's bin/
 #   3. agent_helpers.py (focus patch, session groups) -> browser-harness config
 #   4. data collection off (telemetry, recordings, version check)
@@ -40,15 +40,19 @@ BIN="$HOME/.local/bin"
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/browser-harness"
 
 # --- 1. browser-harness ----------------------------------------------------
-# The fork carries three small daemon patches (docs/design.md, "The fork");
-# upstream stays reachable as the `upstream` remote for rebases.
-if [ ! -d "$BH_SRC/.git" ]; then
-  git clone -b max https://github.com/max1874/browser-harness.git "$BH_SRC"
-  git -C "$BH_SRC" remote add upstream https://github.com/browser-use/browser-harness.git
-fi
-if [ ! -x "$BH_TOOL/bin/browser-harness" ]; then
-  # --editable: the tool follows the clone, so `git pull` there is the update.
-  uv tool install --python 3.12 --editable "$BH_SRC"
+# Upstream, at the release this layer was last tested with. Until 2026-12-02 it
+# was a fork with daemon patches that upstream has since made unnecessary
+# (docs/design.md, "Upstream settings"); a clone of the fork is moved over.
+BH_VERSION=v0.1.15
+BH_URL=https://github.com/browser-use/browser-harness.git
+[ -d "$BH_SRC/.git" ] || git clone -q "$BH_URL" "$BH_SRC"
+git -C "$BH_SRC" remote set-url origin "$BH_URL"
+if [ "$(git -C "$BH_SRC" describe --tags --exact-match 2>/dev/null)" != "$BH_VERSION" ] ||
+   [ ! -x "$BH_TOOL/bin/browser-harness" ]; then
+  git -C "$BH_SRC" fetch -q --tags origin
+  git -C "$BH_SRC" -c advice.detachedHead=false checkout -q "$BH_VERSION"
+  # --editable: the interaction skills linked below come from the same checkout.
+  uv tool install -q --python 3.12 --editable "$BH_SRC" --reinstall
 fi
 
 # --- 2-3. links into this repo --------------------------------------------

@@ -65,11 +65,14 @@ _armed = False
 def _arm_focus_emulation():
     """Enable focus emulation once for the daemon's current CDP session."""
     global _armed
-    _armed = True  # set before the call: it re-enters cdp() below
+    _armed = True
     try:
         _orig_cdp("Emulation.setFocusEmulationEnabled", enabled=True)
     except Exception:
-        _armed = False  # daemon not ready yet — retry on the next call
+        # This is the script's first command on its tab, so it is the one the
+        # daemon tells once that the tab was closed (tab-closed): pass it on.
+        _armed = False
+        raise
 
 
 def cdp(method, session_id=None, **params):
@@ -104,7 +107,7 @@ del _name, _fn
 
 
 _GROUPS_SW = "/bh_session_groups_sw.js"
-_GROUPS_API = 11  # must match self.bhApi in extension/bh_session_groups_sw.js
+_GROUPS_API = 12  # must match self.bhApi in extension/bh_session_groups_sw.js
 _PROFILE = os.environ.get("OBU_PROFILE")  # set by bin/browser-harness from profiles.json
 _OBU = os.path.join(os.path.dirname(os.path.realpath(__file__)), "bin", "open-browser-use")
 
@@ -248,7 +251,9 @@ def name_session(title):
 
 # Every session's tabs are in one Chrome, and switch_tab(), js(target_id=),
 # activate_tab() and close_tab() take any target id, including another running
-# session's tab. These are the CDP calls they make with it.
+# session's tab: the daemon keeps only its own owners apart, and every session
+# has a daemon of its own. These are the CDP calls a target id goes through;
+# switch_tab() and close_tab() ask the daemon instead and are wrapped below.
 _TAB_CALLS = ("Target.attachToTarget", "Target.activateTarget", "Target.closeTarget")
 
 
@@ -264,7 +269,7 @@ def _claim(target_id):
     try:
         info = _orig_cdp("Target.getTargetInfo", targetId=target_id)["targetInfo"]
     except Exception:
-        raise RuntimeError(f"tab_gone: tab {target_id} was closed") from None
+        raise RuntimeError(f"tab-closed: tab {target_id} does not exist. Nothing was sent.") from None
     sw = info["type"] == "page" and next(
         (w for w in _find_groups_workers() if w["browserContextId"] == info["browserContextId"]), None)
     sw = sw and _current(sw)
@@ -280,6 +285,17 @@ def _claim(target_id):
     _group_tab(target_id, sw)
 
 
+def _locked(fn):
+    @functools.wraps(fn)
+    def wrapper(target=None, *args, **kwargs):
+        _claim(_bh._target_id(target))
+        return fn(target, *args, **kwargs)
+
+    return wrapper
+
+
+switch_tab = _locked(switch_tab)
+close_tab = _locked(_bh.close_tab)
 _new_tab = globals()["new_tab"]
 
 
@@ -300,7 +316,7 @@ def new_tab(url="about:blank"):
     # and closed when it went to another profile.
     try:
         cur = _bh.current_tab()
-    except RuntimeError:  # tab_gone: close_session(), or the user closed it
+    except RuntimeError:  # tab-closed: close_session(), or the user closed it
         cur = None
     if cur and _blank(cur["url"]) and _context(cur["targetId"]) == sw["browserContextId"]:
         tid = cur["targetId"]
@@ -724,6 +740,9 @@ fill_input.__doc__ = _fill_input.__doc__ + '\n    selector may be a ref from sna
 
 # --- Tab status ----------------------------------------------------------------
 
+_STATUSES = ("deliverable", "handoff", None)
+
+
 def mark_tab(status, target=None):
     """Mark a tab as held for the user, so close_session() and the reaper leave it open.
 
@@ -733,7 +752,9 @@ def mark_tab(status, target=None):
             None (clear). target: a target id or tab dict; default the current tab.
     Returns False if the session-groups extension is not loaded.
     """
-    if status not in ("deliverable", "handoff", None):
+    if target in _STATUSES and status not in _STATUSES:  # upstream's order, mark_tab(tab, mark)
+        status, target = target, status
+    if status not in _STATUSES:
         raise ValueError('status must be "deliverable", "handoff" or None')
     target_id = _bh._target_id(target) if target is not None else _bh.current_tab()["targetId"]
     _claim(target_id)
@@ -742,13 +763,12 @@ def mark_tab(status, target=None):
         ok = bool(r) and "error" not in r
     except Exception:
         return False
-    if ok and status:
-        # The daemon closes its own first tab when it stops, and new_tab()
-        # usually reuses that tab for work: a result marked there vanished when
-        # The reaper stopped the session's daemon (2026-10-16). Hand it over;
-        # its group cleanup now decides when it closes.
+    if ok:
+        # The daemon closes the unmarked tabs it opened itself when the session
+        # releases its tabs, and new_tab() usually reuses the first of them for
+        # work: a result marked there vanished once already (2026-10-16).
         try:
-            _bh._send({"meta": "release_target", "target_id": target_id})
+            _bh._send({"meta": "mark_tab", "target_id": target_id, "mark": status})
         except Exception:
             pass
     if ok and status == "handoff":
@@ -765,8 +785,16 @@ def close_session():
     sessions' tabs are never touched. Returns {"closed": n, "kept": n}, or None
     if the session-groups extension is not loaded.
     """
+    try:  # the tabs the daemon opened itself, which need not be in the group
+        _bh._send({"meta": "release_tabs"})
+    except Exception:
+        pass
     try:
         r = _call_groups_worker("bhCloseSession", _session_key(), wake=True)
         return r if r and "error" not in r else None
     except Exception:
         return None
+
+
+# Upstream's name for the same thing, in its interaction-skills/tabs.md.
+release_tabs = close_session

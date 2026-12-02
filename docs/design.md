@@ -46,6 +46,16 @@ setting two variables:
 - `BU_CDP_URL` pointing at the agent Chrome, after `open-browser-use start` has made
   sure it is running.
 
+It also sets what upstream would otherwise get wrong for us:
+
+- `BH_OWNER` to `BU_NAME`. Since 0.1.14 upstream keys tabs by owner, by default
+  the host's session id, and treats a shell with `CLAUDE_CODE_CHILD_SESSION=1`
+  as a sub-agent: a warning on every call and `close_tab()` refused. Claude Code
+  sets that variable in every tool shell, main session included (2026-12-02).
+- `BH_TAB_MARKER=0`: upstream writes 🐴, the session's name and a mark emoji
+  into the page title, so anything reading titles reads them too.
+- `BROWSER_USE_OFFLINE=1` (see Data collection).
+
 It keeps the name `browser-harness` on purpose. Every upstream document and
 example says `browser-harness`; a wrapper called anything else is one an agent
 copying an example will bypass. Anything that depends on an agent remembering a
@@ -190,24 +200,29 @@ belong to the profile and a tab of its own has them.
 **A closed tab is reported, not replaced.** When its tab closed, the daemon
 used to attach to its own first tab or a new blank one and run the call there,
 so a click meant for a closed tab landed on another page and returned
-normally. Measured with the unpatched daemon, Chrome 157, 2026-11-19:
+normally. Measured with browser-harness 0.1.13, Chrome 157, 2026-11-19:
 `close_tab()` then `click_at_xy(10, 10)` returned, and `current_tab()` was a new
-`about:blank`. The fork now answers every page call and `current_tab()` with
-`tab_gone` until the session moves to a tab with `new_tab()` or
-`switch_tab()`; switching to a closed tab gives `tab_gone` too.
+`about:blank`. A fork patch answered `tab_gone` until then; since 0.1.14
+upstream answers the next call with `tab-closed: … Nothing was sent`, and the
+call after that gets a new blank tab of the session's own, never another page
+(0.1.15, Chrome 158, 2026-12-02). Switching to a closed tab gives `tab-closed`
+too.
+
+`switch_tab()` and `close_tab()` stopped going through `cdp()` in 0.1.14 (they
+ask the daemon by name), so the helpers wrap them to keep them under the lock.
 
 Measured on Chrome 157, 2026-11-19, two sessions (`cc-<id>` from the wrapper,
 `sub-locktest` as a sub-agent's `BU_NAME`) on a second agent Chrome in the
 background: B's `switch_tab`, `js(target_id=)`, `close_tab` and `mark_tab` on
 A's tab each raised `tab_locked`; B kept working in its own tab; A's calls
-after its tab closed raised `tab_gone` and `new_tab()` recovered; after A's
+after its tab closed raised `tab_gone` (now `tab-closed`) and `new_tab()` recovered; after A's
 `close_session()` B took A's kept tab into its group, A was then refused, and A
 took it back once B's daemon stopped. The check adds about 10 ms to a switch.
 
 Not copied from agent-browser's `--pin-tab`: the lock is always on rather than
 a flag, since anything that depends on an agent remembering a flag fails the
 first time it forgets; it covers the session's whole group rather than one
-pinned tab; and a `tab_gone` error carries no last URL for recovery.
+pinned tab; and a `tab-closed` error carries no last URL for recovery.
 
 ## Element refs
 
@@ -291,8 +306,9 @@ mistaken stop costs little: the session's next call starts a new daemon.
 A session left open in a terminal never ends by these signals: on 2026-11-26 a
 group last used 25 hours earlier was still open. So the reaper also calls
 `close_session()` for a running session that has made no browser-harness call
-for two hours: its unmarked tabs close, its marked tabs and its name stay, and
-its daemon keeps running, so a later call gets `tab_gone` and opens a new tab
+for two hours: its unmarked tabs close, in the group and the ones the daemon
+opened itself, its marked tabs and its name stay, and
+its daemon keeps running, so a later call gets `tab-closed` and opens a new tab
 rather than acting on a blank page. The last call is the modification time of
 the daemon's log, which `agent_helpers.py` touches when it loads; the daemon
 writes there only when it starts or reattaches.
@@ -313,21 +329,20 @@ the user agrees, goes ahead. Browser-wide settings count the same: turning off
 tab sync once closed every session's groups, because Chrome removes
 account-stored groups from the device when that data type is switched off.
 
-## The fork
+## Upstream settings
 
-Three patches live on the `max` branch of
-[max1874/browser-harness](https://github.com/max1874/browser-harness), each
-because the helpers process cannot reach what it changes:
+Until 2026-12-02 this ran on a fork of browser-harness with three daemon patches.
+Upstream 0.1.14 made each of them unnecessary; measured on 0.1.15 against a
+headless Chrome 158 on 2026-12-02:
 
-- The driven tab is marked with `<html data-browser-harness-agent>` instead of a
-  🐴 prefix on `document.title`. Upstream's prefix changes the real page title,
-  so anything that reads titles reads the horse too. The mark is set by the
-  daemon process.
-- A `release_target` daemon command: `mark_tab()` hands the tab over, so a
-  daemon that stops no longer closes a tab the user was asked to look at.
-- `tab_gone` instead of a replacement tab when a named daemon's tab has closed
-  (above). Only the daemon knows which tab it was on: each helpers process
-  starts after the move has already happened.
+| Fork patch | Upstream now |
+|---|---|
+| Mark the driven tab with an attribute instead of a 🐴 title prefix | Still prefixes the title, but `BH_TAB_MARKER=0` leaves it alone (set by the wrapper). The extension's pointer no longer needs the attribute: it shows while the agent's clicks move it |
+| `release_target`, so a stopping daemon kept a tab handed to the user | A stopping daemon closes no tab, marked or not. Unmarked tabs it opened close on `release_tabs`, which `close_session()` and the reaper send; `mark_tab()` passes the mark to the daemon so a marked one stays |
+| `tab_gone` instead of moving to another tab | `tab-closed`, above |
+
+A fourth commit removed the MCP server; nothing here uses it. `install.sh` pins a release (`BH_VERSION`) and moves an old
+clone of the fork over to upstream.
 
 ## Data collection
 
@@ -336,4 +351,6 @@ redaction its other events get: a packet capture against v0.1.9 (August 2026,
 not rechecked since) showed the full script, its
 stdout and every helper argument, verbatim, including a URL with a token in it.
 `install.sh` turns telemetry and recordings off and stops the per-run version
-check.
+check. From 0.1.14 `report_issue()` and `browser-harness feedback` send their
+text to Browser Use even with telemetry off; only `BROWSER_USE_OFFLINE=1`
+stops them, so the wrapper sets it.

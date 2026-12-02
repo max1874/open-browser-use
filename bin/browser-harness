@@ -1,8 +1,8 @@
 #!/bin/sh
 # browser-harness — agent-session shim. Installed as a symlink by ../install.sh.
 #
-# 1) BU_NAME: one daemon + one dedicated tab per agent session, so sessions do
-#    not clobber each other's page state (see daemon.py:374-378).
+# 1) BU_NAME: one daemon per agent session, so sessions do not clobber each
+#    other's page state.
 # 2) BU_CDP_URL: point every session at the agent-dedicated Chrome instead of
 #    the user's everyday Chrome, so agent work never touches their browser and
 #    never steals macOS focus.
@@ -28,6 +28,14 @@ if [ -z "${BU_NAME:-}" ]; then
   fi
   unset _pfx _sid
 fi
+# One owner per daemon. Without BH_OWNER upstream keys tabs by the session id and,
+# since Claude Code marks every tool shell CLAUDE_CODE_CHILD_SESSION=1, takes each
+# call for a sub-agent: a warning per call, and close_tab() refused.
+[ -n "${BU_NAME:-}" ] && export BH_OWNER="${BH_OWNER:-$BU_NAME}"
+# Titles stay the page's own (upstream prefixes 🐴 and the session's name); the
+# extension shows which tab an agent drives. And nothing goes to Browser Use:
+# report_issue() and `feedback` send even with telemetry off, unless offline.
+export BH_TAB_MARKER=0 BROWSER_USE_OFFLINE=1
 
 # --- 2. agent-dedicated Chrome --------------------------------------------
 # Skipped for subcommands that never touch a browser, and when the caller has
