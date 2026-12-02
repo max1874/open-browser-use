@@ -98,8 +98,8 @@ def started_at(name):
 
 
 def release(name):
-    """What close_session() does on the daemon's side: its unmarked tabs close.
-    bin/browser-harness makes the session's name its owner."""
+    """Close the unmarked tabs the daemon opened itself (its first tab, which may
+    be outside the group). bin/browser-harness makes the session's name its owner."""
     try:
         c, token = ipc.connect(name, timeout=2)
         try:
@@ -138,6 +138,9 @@ for pid_file in sorted(glob.glob(str(ipc._RUNTIME / "bu-*.pid"))):
     except Exception as e:
         print(f"reap: {name}: {e}", file=sys.stderr)
         continue
+    # The daemon keeps its tabs in this file and takes them back when it starts
+    # again; they are free now, and another session may take them.
+    ipc.state_path(name).unlink(missing_ok=True)
     print(f"reap: {name}: " + ("still running" if alive(pid) else "stopped"))
 
 # Daemon logs: one per name ever used, never removed (170 on 2026-10-12), and
@@ -216,7 +219,6 @@ def reap_groups():
                         if ended(key, started):
                             r = ev(f"bhReapSession({json.dumps(key)}, {json.dumps(ended(key, started, DAY))})")
                         elif unused(key) > UNUSED:
-                            release(key)
                             r = ev(f"bhCloseSession({json.dumps(key)})")
                         else:
                             continue

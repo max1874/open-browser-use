@@ -53,7 +53,13 @@ if [ "$(git -C "$BH_SRC" describe --tags --exact-match 2>/dev/null)" != "$BH_VER
   git -C "$BH_SRC" -c advice.detachedHead=false checkout -q "$BH_VERSION"
   # --editable: the interaction skills linked below come from the same checkout.
   uv tool install -q --python 3.12 --editable "$BH_SRC" --reinstall
+  # A running daemon from before 0.1.14 is left alone: the new client refuses
+  # it with daemon-outdated (nothing sent, run --reload), where stopping it here
+  # would give its session's next call a fresh blank tab without a word.
 fi
+# Agents get tools as a command and a skill, never an MCP server, and this one
+# would skip the wrapper (no agent Chrome, owner or offline switch).
+rm -f "$BIN/browser-harness-mcp"
 
 # --- 2-3. links into this repo --------------------------------------------
 mkdir -p "$BIN" "$CONFIG/agent-workspace"

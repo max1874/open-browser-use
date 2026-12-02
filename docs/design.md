@@ -55,6 +55,9 @@ It also sets what upstream would otherwise get wrong for us:
 - `BH_TAB_MARKER=0`: upstream writes 🐴, the session's name and a mark emoji
   into the page title, so anything reading titles reads them too.
 - `BROWSER_USE_OFFLINE=1` (see Data collection).
+- `BH_NAMED_LOCAL_DAEMON=1`: without `BU_CDP_URL` (`OBU_USE_DEFAULT_CHROME`)
+  upstream folds every `BU_NAME` into one `default` daemon as owners, and the
+  group, tab lock and reaper all key on the daemon's name.
 
 It keeps the name `browser-harness` on purpose. Every upstream document and
 example says `browser-harness`; a wrapper called anything else is one an agent
@@ -208,6 +211,12 @@ call after that gets a new blank tab of the session's own, never another page
 (0.1.15, Chrome 158, 2026-12-02). Switching to a closed tab gives `tab-closed`
 too.
 
+Said once, the word goes to whichever call comes first, and the helpers make
+calls of their own before the agent's: arming focus emulation, the input guard,
+the pointer. Each of those swallowed errors, so on 2026-12-02 a tab closed from
+outside was followed by a call that returned `about:blank`. They now go through
+`_aside()`, which passes a lost tab on and swallows the rest.
+
 `switch_tab()` and `close_tab()` stopped going through `cdp()` in 0.1.14 (they
 ask the daemon by name), so the helpers wrap them to keep them under the lock.
 
@@ -306,8 +315,7 @@ mistaken stop costs little: the session's next call starts a new daemon.
 A session left open in a terminal never ends by these signals: on 2026-11-26 a
 group last used 25 hours earlier was still open. So the reaper also calls
 `close_session()` for a running session that has made no browser-harness call
-for two hours: its unmarked tabs close, in the group and the ones the daemon
-opened itself, its marked tabs and its name stay, and
+for two hours: its unmarked tabs close, its marked tabs and its name stay, and
 its daemon keeps running, so a later call gets `tab-closed` and opens a new tab
 rather than acting on a blank page. The last call is the modification time of
 the daemon's log, which `agent_helpers.py` touches when it loads; the daemon
@@ -338,11 +346,18 @@ headless Chrome 158 on 2026-12-02:
 | Fork patch | Upstream now |
 |---|---|
 | Mark the driven tab with an attribute instead of a 🐴 title prefix | Still prefixes the title, but `BH_TAB_MARKER=0` leaves it alone (set by the wrapper). The extension's pointer no longer needs the attribute: it shows while the agent's clicks move it |
-| `release_target`, so a stopping daemon kept a tab handed to the user | A stopping daemon closes no tab, marked or not. Unmarked tabs it opened close on `release_tabs`, which `close_session()` and the reaper send; `mark_tab()` passes the mark to the daemon so a marked one stays |
+| `release_target`, so a stopping daemon kept a tab handed to the user | A stopping daemon closes no tab, marked or not. The reaper sends `release_tabs` before it stops an ended session's daemon, which closes the unmarked tabs that daemon opened itself; `mark_tab()` passes the mark to the daemon so a marked one stays. `close_session()` does not send it: releasing also clears the daemon's word that the current tab closed, and the next call would land on a blank tab |
 | `tab_gone` instead of moving to another tab | `tab-closed`, above |
 
-A fourth commit removed the MCP server; nothing here uses it. `install.sh` pins a release (`BH_VERSION`) and moves an old
-clone of the fork over to upstream.
+A fourth commit removed the MCP server; `install.sh` removes its command from
+`~/.local/bin` instead, since it would bypass the wrapper.
+
+`install.sh` pins a release (`BH_VERSION`) and moves an old clone of the fork
+over to upstream. A daemon still running from the fork speaks no protocol, and
+the new client refuses it with `daemon-outdated … Nothing was sent`, which says
+to run `browser-harness --reload`. `install.sh` does not stop such daemons
+itself: the session's next call would start a new daemon and land on a fresh
+blank tab without being told.
 
 ## Data collection
 
