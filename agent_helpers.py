@@ -73,8 +73,8 @@ def _aside(method, **params):
     """
     try:
         return _orig_cdp(method, **params)
-    except RuntimeError as e:
-        if str(e).startswith(_TAB_LOST):
+    except Exception as e:  # a timeout too: a page held by alert() does not answer
+        if isinstance(e, RuntimeError) and str(e).startswith(_TAB_LOST):
             raise
         return None
 
@@ -449,8 +449,8 @@ def _agent_input(fn):
         finally:
             try:
                 r = _aside("Runtime.evaluate", expression=_INPUT_TAKE, returnByValue=True)
-            except RuntimeError:  # this took the daemon's one word that the tab is gone
-                raise RuntimeError("tab-closed: the input was sent, and its tab closed. "
+            except RuntimeError as e:  # this took the daemon's one word that the tab is gone
+                raise RuntimeError(f"{str(e).split(':')[0]}: the input was sent, then its tab was lost. "
                                    "Open another with new_tab().") from None
             for link in (r and r["result"].get("value")) or []:  # none: the input navigated away, guard and all
                 tid = _open_in_background(link["url"], link["referrer"])
@@ -767,15 +767,14 @@ def mark_tab(status, target=_HERE):
         r = _call_groups_worker("bhMarkTab", target_id, status, wake=True)
         ok = bool(r) and "error" not in r
     except Exception:
-        return False
-    if ok:
-        # The daemon closes the unmarked tabs it opened itself when the session
-        # releases its tabs, and new_tab() usually reuses the first of them for
-        # work: a result marked there vanished once already (2026-10-16).
-        try:
-            _bh._send({"meta": "mark_tab", "target_id": target_id, "mark": status})
-        except Exception:
-            pass
+        ok = False
+    # The reaper releases an ended session's tabs, which closes the unmarked ones
+    # its daemon opened itself, and new_tab() usually reuses the first of them
+    # for work: a result marked there vanished once already (2026-10-16).
+    try:
+        _bh._send({"meta": "mark_tab", "target_id": target_id, "mark": status})
+    except Exception:
+        pass
     if ok and status == "handoff":
         # Agents called activate_tab() themselves for exactly this in 14 of 95
         # sessions, against the rule that nothing takes the screen.

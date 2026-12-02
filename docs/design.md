@@ -57,7 +57,9 @@ It also sets what upstream would otherwise get wrong for us:
 - `BROWSER_USE_OFFLINE=1` (see Data collection).
 - `BH_NAMED_LOCAL_DAEMON=1`: without `BU_CDP_URL` (`OBU_USE_DEFAULT_CHROME`)
   upstream folds every `BU_NAME` into one `default` daemon as owners, and the
-  group, tab lock and reaper all key on the daemon's name.
+  group, tab lock and reaper all key on the daemon's name. There, also
+  `BH_IDLE_EXIT=inf`: upstream stops such a daemon after 30 idle minutes, and
+  each new connection to the everyday Chrome asks the user to Allow again.
 
 It keeps the name `browser-harness` on purpose. Every upstream document and
 example says `browser-harness`; a wrapper called anything else is one an agent
@@ -215,7 +217,8 @@ Said once, the word goes to whichever call comes first, and the helpers make
 calls of their own before the agent's: arming focus emulation, the input guard,
 the pointer. Each of those swallowed errors, so on 2026-12-02 a tab closed from
 outside was followed by a call that returned `about:blank`. They now go through
-`_aside()`, which passes a lost tab on and swallows the rest.
+`_aside()`, which passes a lost tab on and swallows the rest, timeouts included
+(a page held by `alert()` does not answer).
 
 `switch_tab()` and `close_tab()` stopped going through `cdp()` in 0.1.14 (they
 ask the daemon by name), so the helpers wrap them to keep them under the lock.
@@ -356,8 +359,10 @@ A fourth commit removed the MCP server; `install.sh` removes its command from
 over to upstream. A daemon still running from the fork speaks no protocol, and
 the new client refuses it with `daemon-outdated … Nothing was sent`, which says
 to run `browser-harness --reload`. `install.sh` does not stop such daemons
-itself: the session's next call would start a new daemon and land on a fresh
-blank tab without being told.
+itself, so each session is at least told its daemon is being replaced. Either
+way the session loses its place: a fork daemon closes its own unmarked first
+tab as it stops (often the tab `new_tab()` reused for work), and the new daemon
+starts the next call on a new blank tab.
 
 ## Data collection
 

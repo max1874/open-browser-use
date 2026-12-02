@@ -36,9 +36,6 @@ fi
 # extension shows which tab an agent drives. And nothing goes to Browser Use:
 # report_issue() and `feedback` send even with telemetry off, unless offline.
 export BH_TAB_MARKER=0 BROWSER_USE_OFFLINE=1
-# On the everyday Chrome (OBU_USE_DEFAULT_CHROME) upstream would fold every
-# session into its one "default" daemon; keep a daemon per session there too.
-export BH_NAMED_LOCAL_DAEMON=1
 
 # --- 2. agent-dedicated Chrome --------------------------------------------
 # Skipped for subcommands that never touch a browser, and when the caller has
@@ -105,6 +102,13 @@ fi
 unset _skip_chrome
 # Profiles belong to the agent Chrome; another browser has none of its workers.
 [ "${BU_CDP_URL:-}" = "$AGENT_CDP_URL" ] || unset OBU_PROFILE
+# On the everyday Chrome (OBU_USE_DEFAULT_CHROME) upstream would fold every
+# session into its one "default" daemon; keep a daemon per session there too,
+# and never let it exit when idle: each new connection there asks the user to
+# Allow remote debugging again, and brings Chrome to the front.
+if [ -z "${BU_CDP_URL:-}${BU_CDP_WS:-}" ]; then
+  export BH_NAMED_LOCAL_DAEMON=1 BH_IDLE_EXIT=inf
+fi
 
 # --- 3. focus-patch guard --------------------------------------------------
 # agent_helpers.py is a symlink into this repo. helpers._load_agent_helpers()
