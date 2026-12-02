@@ -60,7 +60,7 @@ PY
   Open your own with `new_tab()`; logins belong to the profile, not the tab. A
   tab is free once its session has called `close_session()` or ended, and
   switching to it makes it yours.
-- `tab_gone` means your tab was closed (by you, `close_session()`, the user, or
+- `tab-closed` means your tab was closed (by you, `close_session()`, the user, or
   because you made no browser call for two hours, which closes your unmarked
   tabs): `new_tab()` or `switch_tab()` to one of yours.
 
@@ -74,7 +74,7 @@ js(expression, target_id=None)                          cdp("Domain.method", **p
 click_at_xy(x, y, button="left", clicks=1)              scroll(x, y, dy=-300, dx=0)
 type_text(text)                fill_input(selector, text, clear_first=True)
 press_key(key, modifiers=0)    dispatch_key(selector, key="Enter")
-upload_file(selector, path)    capture_screenshot(path=None, full=False, max_dim=None)
+upload_file(target, path)      capture_screenshot(path=None, full=False, max_dim=None)
 list_tabs()  current_tab()  switch_tab(target)  close_tab(target=None)  ensure_real_tab()
 iframe_target(url_substr)      http_get(url, headers=None)
 name_session(title)  mark_tab("handoff" | "deliverable" | None, target=None)  close_session()

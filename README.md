@@ -140,8 +140,7 @@ tells agents when to call each of these.
 ## Credits
 
 Built on [browser-use/browser-harness](https://github.com/browser-use/browser-harness)
-by Browser Use, through a fork with three small daemon patches
-([max1874/browser-harness](https://github.com/max1874/browser-harness), branch `max`).
+by Browser Use, a pinned release with no patches (docs/design.md, "Upstream settings").
 The skill started from browser-harness's own `SKILL.md`.
 
 MIT licensed; see [LICENSE](LICENSE).

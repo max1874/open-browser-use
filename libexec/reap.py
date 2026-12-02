@@ -16,9 +16,10 @@ for Claude Code so neither alone can stop a live session's daemon:
            daemon left
 
 A daemon stopped by mistake costs little: the next browser-harness call in
-that session starts a new one. Stopping goes through browser-harness's own
-shutdown (admin.restart_daemon), which closes the daemon's background tab
-and stops a cloud browser if it holds one.
+that session starts a new one. The daemon is first asked to release the
+session's tabs, which closes the unmarked ones it opened itself (its first,
+ungrouped tab among them), then stopped through browser-harness's own shutdown
+(admin.restart_daemon), which also stops a cloud browser if it holds one.
 
 Tab groups: agents are asked to call close_session() when done, but only
 some do, and the tabs it keeps for the user (mark_tab) were never closed:
@@ -33,7 +34,7 @@ before was still there, its Claude Code session idle in a terminal. So a
 session that has not run browser-harness for two hours gets close_session()
 called for it (bhCloseSession): unmarked tabs close, marked ones and the
 session's name stay, and its daemon keeps running, so its next call raises
-tab_gone instead of acting on a blank page. agent_helpers.py records each call
+tab-closed instead of acting on a blank page. agent_helpers.py records each call
 as the modification time of the daemon's log.
 
 With tabs closing by themselves, a profile's window would close with its last
@@ -96,6 +97,20 @@ def started_at(name):
         return None
 
 
+def release(name):
+    """Close the unmarked tabs the daemon opened itself (its first tab, which may
+    be outside the group). bin/browser-harness makes the session's name its owner."""
+    try:
+        c, token = ipc.connect(name, timeout=2)
+        try:
+            c.settimeout(10)
+            ipc.request(c, token, {"meta": "release_tabs", "owner": name})
+        finally:
+            c.close()
+    except Exception:
+        pass  # gone, or a daemon from before the owner protocol
+
+
 def unused(name):
     """Seconds since the session's last browser-harness call; 0 when nothing recorded one."""
     try:
@@ -118,10 +133,14 @@ for pid_file in sorted(glob.glob(str(ipc._RUNTIME / "bu-*.pid"))):
     if alive(pid) and not ended(name, started):
         continue
     try:
+        release(name)
         restart_daemon(name)  # also clears the endpoint and pid file of a dead one
     except Exception as e:
         print(f"reap: {name}: {e}", file=sys.stderr)
         continue
+    # The daemon keeps its tabs in this file and takes them back when it starts
+    # again; they are free now, and another session may take them.
+    ipc.state_path(name).unlink(missing_ok=True)
     print(f"reap: {name}: " + ("still running" if alive(pid) else "stopped"))
 
 # Daemon logs: one per name ever used, never removed (170 on 2026-10-12), and

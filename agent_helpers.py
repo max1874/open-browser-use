@@ -60,23 +60,36 @@ from browser_harness import _ipc
 
 _orig_cdp = _bh.cdp
 _armed = False
+_TAB_LOST = ("tab-closed", "tab-released", "tab-crashed")
+
+
+def _aside(method, **params):
+    """A page call the helpers make for themselves around the agent's own.
+
+    Its failure is not the agent's, with one exception: the daemon says once,
+    to the first call on the current tab, that the tab is gone, and then gives
+    the next call a new blank tab. That word must reach the agent, or its
+    click lands on the blank tab and returns (2026-12-02). None on failure.
+    """
+    try:
+        return _orig_cdp(method, **params)
+    except Exception as e:  # a timeout too: a page held by alert() does not answer
+        if isinstance(e, RuntimeError) and str(e).startswith(_TAB_LOST):
+            raise
+        return None
 
 
 def _arm_focus_emulation():
     """Enable focus emulation once for the daemon's current CDP session."""
     global _armed
-    _armed = True  # set before the call: it re-enters cdp() below
-    try:
-        _orig_cdp("Emulation.setFocusEmulationEnabled", enabled=True)
-    except Exception:
-        _armed = False  # daemon not ready yet — retry on the next call
+    _armed = _aside("Emulation.setFocusEmulationEnabled", enabled=True) is not None
 
 
 def cdp(method, session_id=None, **params):
-    """Raw CDP, with focus emulation armed lazily on first use."""
+    """Raw CDP, with focus emulation armed lazily on the first call to the current tab."""
     if method in _TAB_CALLS:
         _claim(params.get("targetId"))
-    if not _armed:
+    if not _armed and session_id is None and not method.startswith(("Target.", "Browser.")):
         _arm_focus_emulation()
     return _orig_cdp(method, session_id=session_id, **params)
 
@@ -104,7 +117,7 @@ del _name, _fn
 
 
 _GROUPS_SW = "/bh_session_groups_sw.js"
-_GROUPS_API = 11  # must match self.bhApi in extension/bh_session_groups_sw.js
+_GROUPS_API = 12  # must match self.bhApi in extension/bh_session_groups_sw.js
 _PROFILE = os.environ.get("OBU_PROFILE")  # set by bin/browser-harness from profiles.json
 _OBU = os.path.join(os.path.dirname(os.path.realpath(__file__)), "bin", "open-browser-use")
 
@@ -248,7 +261,9 @@ def name_session(title):
 
 # Every session's tabs are in one Chrome, and switch_tab(), js(target_id=),
 # activate_tab() and close_tab() take any target id, including another running
-# session's tab. These are the CDP calls they make with it.
+# session's tab: the daemon keeps only its own owners apart, and every session
+# has a daemon of its own. These are the CDP calls a target id goes through;
+# switch_tab() and close_tab() ask the daemon instead and are wrapped below.
 _TAB_CALLS = ("Target.attachToTarget", "Target.activateTarget", "Target.closeTarget")
 
 
@@ -264,7 +279,7 @@ def _claim(target_id):
     try:
         info = _orig_cdp("Target.getTargetInfo", targetId=target_id)["targetInfo"]
     except Exception:
-        raise RuntimeError(f"tab_gone: tab {target_id} was closed") from None
+        raise RuntimeError(f"tab-closed: tab {target_id} does not exist. Nothing was sent.") from None
     sw = info["type"] == "page" and next(
         (w for w in _find_groups_workers() if w["browserContextId"] == info["browserContextId"]), None)
     sw = sw and _current(sw)
@@ -280,6 +295,17 @@ def _claim(target_id):
     _group_tab(target_id, sw)
 
 
+def _locked(fn):
+    @functools.wraps(fn)
+    def wrapper(target=None, *args, **kwargs):
+        _claim(_bh._target_id(target))
+        return fn(target, *args, **kwargs)
+
+    return wrapper
+
+
+switch_tab = _locked(switch_tab)
+close_tab = _locked(_bh.close_tab)
 _new_tab = globals()["new_tab"]
 
 
@@ -300,7 +326,7 @@ def new_tab(url="about:blank"):
     # and closed when it went to another profile.
     try:
         cur = _bh.current_tab()
-    except RuntimeError:  # tab_gone: close_session(), or the user closed it
+    except RuntimeError:  # tab-closed: close_session(), or the user closed it
         cur = None
     if cur and _blank(cur["url"]) and _context(cur["targetId"]) == sw["browserContextId"]:
         tid = cur["targetId"]
@@ -413,20 +439,20 @@ def _open_in_background(url, referrer):
 def _agent_input(fn):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        try:
-            r = _orig_cdp("Runtime.evaluate", expression=_INPUT_GUARD, returnByValue=True)
-            if r["result"].get("value") == "hidden":
-                _orig_cdp("Emulation.setFocusEmulationEnabled", enabled=True)
-        except Exception:
+        r = _aside("Runtime.evaluate", expression=_INPUT_GUARD, returnByValue=True)
+        if r is None:
             return fn(*args, **kwargs)
+        if r["result"].get("value") == "hidden":
+            _aside("Emulation.setFocusEmulationEnabled", enabled=True)
         try:
             return fn(*args, **kwargs)
         finally:
             try:
-                links = _orig_cdp("Runtime.evaluate", expression=_INPUT_TAKE, returnByValue=True)["result"]["value"]
-            except Exception:
-                links = []  # the input navigated this tab away, guard and all
-            for link in links:
+                r = _aside("Runtime.evaluate", expression=_INPUT_TAKE, returnByValue=True)
+            except RuntimeError as e:  # this took the daemon's one word that the tab is gone
+                raise RuntimeError(f"{str(e).split(':')[0]}: the input was sent, then its tab was lost. "
+                                   "Open another with new_tab().") from None
+            for link in (r and r["result"].get("value")) or []:  # none: the input navigated away, guard and all
                 tid = _open_in_background(link["url"], link["referrer"])
                 print(f"opened in a background tab, switch_tab({tid!r}) to work there: {link['url']}")
 
@@ -454,21 +480,15 @@ def _cursor_to(x, y):
         " e.setAttribute('data-browser-harness-cursor', at + ',' + Date.now());"
         " return prev !== '' && !prev.startsWith(at + ','); })()"
     )
-    try:
-        r = _orig_cdp("Runtime.evaluate", expression=expr, returnByValue=True)
-        if r.get("result", {}).get("value"):
-            time.sleep(_CURSOR_GLIDE_S)
-    except Exception:
-        pass
+    r = _aside("Runtime.evaluate", expression=expr, returnByValue=True)
+    if r and r.get("result", {}).get("value"):
+        time.sleep(_CURSOR_GLIDE_S)
 
 
 def _set_cursor_hidden(hidden):
     expr = ("document.documentElement.setAttribute('data-browser-harness-cursor-hidden','')" if hidden
             else "document.documentElement.removeAttribute('data-browser-harness-cursor-hidden')")
-    try:
-        _orig_cdp("Runtime.evaluate", expression=expr)
-    except Exception:
-        pass
+    _aside("Runtime.evaluate", expression=expr)
 
 
 _click_at_xy = _agent_input(_bh.click_at_xy)
@@ -724,7 +744,11 @@ fill_input.__doc__ = _fill_input.__doc__ + '\n    selector may be a ref from sna
 
 # --- Tab status ----------------------------------------------------------------
 
-def mark_tab(status, target=None):
+_STATUSES = ("deliverable", "handoff", None)
+_HERE = object()  # no target given: the current tab
+
+
+def mark_tab(status, target=_HERE):
     """Mark a tab as held for the user, so close_session() and the reaper leave it open.
 
     status: "deliverable" (a result the user should look at),
@@ -733,24 +757,24 @@ def mark_tab(status, target=None):
             None (clear). target: a target id or tab dict; default the current tab.
     Returns False if the session-groups extension is not loaded.
     """
-    if status not in ("deliverable", "handoff", None):
+    if target is not _HERE and (target in ("deliverable", "handoff") or status not in _STATUSES):
+        status, target = target, status  # upstream's order, mark_tab(tab, mark), its tab None for the current one
+    if status not in _STATUSES:
         raise ValueError('status must be "deliverable", "handoff" or None')
-    target_id = _bh._target_id(target) if target is not None else _bh.current_tab()["targetId"]
+    target_id = _bh.current_tab()["targetId"] if target in (None, _HERE) else _bh._target_id(target)
     _claim(target_id)
     try:
         r = _call_groups_worker("bhMarkTab", target_id, status, wake=True)
         ok = bool(r) and "error" not in r
     except Exception:
-        return False
-    if ok and status:
-        # The daemon closes its own first tab when it stops, and new_tab()
-        # usually reuses that tab for work: a result marked there vanished when
-        # The reaper stopped the session's daemon (2026-10-16). Hand it over;
-        # its group cleanup now decides when it closes.
-        try:
-            _bh._send({"meta": "release_target", "target_id": target_id})
-        except Exception:
-            pass
+        ok = False
+    # The reaper releases an ended session's tabs, which closes the unmarked ones
+    # its daemon opened itself, and new_tab() usually reuses the first of them
+    # for work: a result marked there vanished once already (2026-10-16).
+    try:
+        _bh._send({"meta": "mark_tab", "target_id": target_id, "mark": status})
+    except Exception:
+        pass
     if ok and status == "handoff":
         # Agents called activate_tab() themselves for exactly this in 14 of 95
         # sessions, against the rule that nothing takes the screen.
@@ -770,3 +794,7 @@ def close_session():
         return r if r and "error" not in r else None
     except Exception:
         return None
+
+
+# Upstream's name for the same thing, in its interaction-skills/tabs.md.
+release_tabs = close_session
