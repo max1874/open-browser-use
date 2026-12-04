@@ -330,6 +330,14 @@ next session can only open it again by bringing Chrome to the front
 makes sure the profile has one tab outside every group, an empty one if need be;
 that tab stays.
 
+Closing tabs ungroups them first. A group whose window closes with it is not
+deleted: Chrome keeps it, closed, in the Tab groups menu, and in Life that menu
+had 101 of them by 2026-12-04, made between 10-11 and 11-30. Measured that day
+on Chrome 158 against the profile's saved-group store: the last tab of a window
+closed in its group left the group saved; ungrouped first, it was deleted, and so
+was a group closed while its window had other tabs. Groups open when Chrome
+quits are kept the same way, and nothing here runs at a quit.
+
 ## Restarting the shared Chrome
 
 Every session's tabs live in one Chrome, so restarting it closes work in

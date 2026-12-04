@@ -30,7 +30,7 @@ setInterval(() => chrome.runtime.getPlatformInfo(), 20e3);
 // worker script even though the manifest is new (seen 2026-10-10, Chrome 154).
 // Bump it with agent_helpers.py's _GROUPS_API whenever the extension's code
 // changes: the reload also brings a new content script, to pages loaded after it.
-self.bhApi = 12;
+self.bhApi = 13;
 
 const COLORS = ["blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
 
@@ -151,9 +151,19 @@ self.bhNameSession = async (key, title) => {
   return { groupId: group ? group.id : null };
 };
 
+// Ungrouped first: when they are the last tabs of their window, the window
+// closes with them, and Chrome keeps a group closed with its window in the Tab
+// groups menu instead of deleting it (Chrome 158, 2026-12-04: 101 had piled up
+// in Life). An ungrouped group is deleted.
+async function closeTabs(ids) {
+  if (!ids.length) return;
+  await chrome.tabs.ungroup(ids);
+  await chrome.tabs.remove(ids);
+}
+
 // Closes the session's tabs except those marked for the user (deliverable /
-// handoff); Chrome drops the group with its last tab. Only this session's
-// group: other sessions' tabs are never touched.
+// handoff); Chrome deletes the group once none is left in it. Only this
+// session's group: other sessions' tabs are never touched.
 self.bhCloseSession = async (key) => {
   const group = await liveGroup((await sessions())[key]?.groupId);
   if (!group) return { closed: 0, kept: 0 };
@@ -163,7 +173,7 @@ self.bhCloseSession = async (key) => {
   await saveSession(key, { done: true }); // the kept tabs are free for another session to take
   // Not awaited: closing a profile's last window ends this worker before it
   // could answer (2026-11-08).
-  if (close.length) chrome.tabs.remove(close).catch(() => {});
+  closeTabs(close).catch(() => {});
   return { closed: close.length, kept: tabs.length - close.length };
 };
 
@@ -191,7 +201,7 @@ self.bhReapSession = async (key, all) => {
     const tabs = await chrome.tabs.query({ groupId: group.id });
     const marked = await statuses();
     const close = tabs.filter((t) => all || !marked[t.id]).map((t) => t.id);
-    if (close.length) await chrome.tabs.remove(close);
+    await closeTabs(close);
     closed = close.length;
     kept = tabs.length - close.length;
   }
