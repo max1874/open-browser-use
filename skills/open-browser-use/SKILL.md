@@ -97,6 +97,11 @@ Nothing else exists: there is no `screenshot`, `goto` or `navigate`.
   acting when the element is hidden, disabled or covered (a banner, a dialog:
   deal with it first), or when the page changed and the ref no longer names one
   element: take a new `snapshot()`. Do not fall back to its coordinates.
+- **Open an item of a list by clicking the one you see**, through its ref. Do not
+  build its address from an id, take the first `a` in the card or call
+  `element.click()`: a site may put the token its page needs only on the visible
+  link, and answer 404 without it. Once open, the address in `page_info()` is
+  the complete one.
 - **Elements a snapshot lacks** (a clickable `div` without a role, content in
   an iframe): `cdp("Accessibility.getFullAXTree")["nodes"]` gives role, name
   and `backendDOMNodeId`; filter in Python. Centre:
