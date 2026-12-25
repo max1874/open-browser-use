@@ -1,6 +1,9 @@
+<!-- icon.svg for 16 and 32 pixels: a heavier line, a larger pointer, no dots and no glow. PNGs: extension/icons 16 and 32. -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-<defs><radialGradient id="blue" gradientUnits="userSpaceOnUse" cx="0" cy="1197" r="1265.4"><stop offset="0.4" stop-color="#7cbcff"/><stop offset="0.7" stop-color="#3b8bff"/><stop offset="1" stop-color="#2a55f0"/></radialGradient><radialGradient id="coral" gradientUnits="userSpaceOnUse" cx="0" cy="1501.6" r="855"><stop offset="0.5" stop-color="#ffc7ac"/><stop offset="0.9" stop-color="#ff7d57"/></radialGradient><filter id="blur" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="40"/></filter></defs>
-
-<path d="M295.7616 872.8672Q112.389408 721.84 0 721.84Q-112.389408 721.84 -295.7616 872.8672" transform="translate(88 88) rotate(-45)" fill="none" stroke="url(#coral)" stroke-width="116" stroke-linecap="round"/>
-<path d="M0 0L321.47999999999996 684Q123.11999999999999 519.84 0 519.84Q-123.11999999999999 519.84 -321.47999999999996 684Z" transform="translate(88 88) rotate(-45)" fill="url(#blue)" stroke="url(#blue)" stroke-width="94" stroke-linejoin="round"/>
+  <defs>
+    <linearGradient id="blue" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#b9d4ff"/><stop offset="1" stop-color="#4f86ff"/></linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="230" fill="#0f1015"/>
+  <path d="M479 864H340A180 180 0 0 1 160 684V340A180 180 0 0 1 340 160H684A180 180 0 0 1 864 340V479" fill="none" stroke="#f4f5f8" stroke-width="64" stroke-linecap="round"/>
+  <path d="M0 0L33 92Q35 97 38 92L51 59Q53 53 59 51L92 38Q97 35 92 33Z" transform="translate(508 508) scale(4.7)" fill="url(#blue)" stroke="url(#blue)" stroke-width="8" stroke-linejoin="round"/>
 </svg>
