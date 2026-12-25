@@ -1,11 +1,11 @@
 #!/bin/sh
 # browser-harness — agent-session shim. Installed as a symlink by ../install.sh.
 #
-# 1) BU_NAME: one daemon per agent session, so sessions do not clobber each
-#    other's page state.
+# 1) BH_OWNER: which agent session is calling. One daemon serves them all and
+#    keeps each owner to its own tabs.
 # 2) BU_CDP_URL: point every session at the agent-dedicated Chrome instead of
 #    the user's everyday Chrome, so agent work never touches their browser and
-#    never steals macOS focus.
+#    never steals macOS focus. BU_NAME: the daemon attached to it.
 #
 # NOTE: `uv tool install/upgrade browser-harness` replaces ~/.local/bin/browser-harness
 # with uv's own symlink. Re-run ../install.sh to restore this shim.
@@ -14,24 +14,15 @@ REAL="$HOME/.local/share/uv/tools/browser-harness/bin/browser-harness"
 OBU="$(dirname "$(realpath "$0")")/open-browser-use"
 AGENT_CDP_URL="http://127.0.0.1:${OBU_PORT:-9333}"
 
-# --- 1. per-session daemon name -------------------------------------------
-if [ -z "${BU_NAME:-}" ]; then
-  if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
-    _pfx=cc; _sid="$CLAUDE_CODE_SESSION_ID"
-  elif [ -n "${CODEX_THREAD_ID:-}" ]; then
-    _pfx=cx; _sid="$CODEX_THREAD_ID"
-  fi
-  if [ -n "${_sid:-}" ]; then
-    # First segment only, then strip anything outside _ipc.py:37's [A-Za-z0-9_-].
-    _sid=$(printf '%s' "${_sid%%-*}" | tr -cd 'A-Za-z0-9_-' | cut -c1-32)
-    [ -n "$_sid" ] && { BU_NAME="$_pfx-$_sid"; export BU_NAME; }
-  fi
-  unset _pfx _sid
+# --- 1. which session -------------------------------------------------------
+# A sub-agent has its parent's session id, so it names itself: BU_NAME=sub-<task>.
+if [ -z "${BH_OWNER:-}" ]; then
+  if [ -n "${BU_NAME:-}" ]; then BH_OWNER="$BU_NAME"
+  elif [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then BH_OWNER="cc-${CLAUDE_CODE_SESSION_ID%%-*}"
+  elif [ -n "${CODEX_THREAD_ID:-}" ]; then BH_OWNER="cx-${CODEX_THREAD_ID%%-*}"
+  else BH_OWNER=default; fi
 fi
-# One owner per daemon. Without BH_OWNER upstream keys tabs by the session id and,
-# since Claude Code marks every tool shell CLAUDE_CODE_CHILD_SESSION=1, takes each
-# call for a sub-agent: a warning per call, and close_tab() refused.
-[ -n "${BU_NAME:-}" ] && export BH_OWNER="${BH_OWNER:-$BU_NAME}"
+export BH_OWNER
 # Titles stay the page's own (upstream prefixes 🐴 and the session's name); the
 # extension shows which tab an agent drives. And nothing goes to Browser Use:
 # report_issue() and `feedback` send even with telemetry off, unless offline.
@@ -39,14 +30,22 @@ export BH_TAB_MARKER=0 BROWSER_USE_OFFLINE=1
 
 # --- 2. agent-dedicated Chrome --------------------------------------------
 # Skipped for subcommands that never touch a browser, and when the caller has
-# already pinned an endpoint (BU_CDP_URL / BU_CDP_WS) or a cloud browser.
+# already pinned another one: an endpoint (BU_CDP_URL / BU_CDP_WS) or a cloud
+# browser, by its id or by the name start_remote_daemon() gave its daemon.
+_RUNTIME="${BH_RUNTIME_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/browser-harness/runtime}"
+_pinned="${BU_CDP_URL:-}${BU_CDP_WS:-}${BU_BROWSER_ID:-}"
+[ -n "${BU_NAME:-}" ] && grep -qs '"cloud"' "$_RUNTIME/bu-$BU_NAME.remote" && _pinned=cloud
 case "${1:-}" in
   skill|telemetry|recordings|auth|mac-approve) _skip_chrome=1 ;;
   *) _skip_chrome= ;;
 esac
-if [ -z "$_skip_chrome" ] &&
-   [ -z "${BU_CDP_URL:-}" ] && [ -z "${BU_CDP_WS:-}" ] && [ -z "${BU_BROWSER_ID:-}" ] &&
-   [ -z "${OBU_USE_DEFAULT_CHROME:-}" ]; then
+if [ -n "$_pinned" ]; then
+  export BU_NAME="${BU_NAME:-$BH_OWNER}"
+elif [ -n "${OBU_USE_DEFAULT_CHROME:-}" ]; then
+  # Upstream's "default" daemon: every connection to the everyday Chrome asks the
+  # user to Allow it and brings Chrome to the front, so there is one.
+  unset BU_NAME
+elif [ -z "$_skip_chrome" ]; then
   # Which Chrome profile's logins this session uses: the deepest folder in
   # profiles.json containing the folder the session was started in, else its
   # default (docs/profiles.md). A cold start opens it. Sub-agents share the
@@ -94,23 +93,19 @@ PY
   "$OBU" start --for-agent
   _started=$?
   if [ "$_started" -eq 0 ]; then
-    BU_CDP_URL="$AGENT_CDP_URL"
-    export BU_CDP_URL
+    export BU_CDP_URL="$AGENT_CDP_URL" BU_NAME="obu-${OBU_PORT:-9333}"
+    # How long a session may go without a call before others can take its tabs:
+    # upstream's half an hour is too short for one that waits for the user to log
+    # in. libexec/reap.py frees the tabs of a session that ended.
+    export BH_OWNER_IDLE="${BH_OWNER_IDLE:-86400}"
   else
     [ "$_started" -eq 3 ] || echo "browser-harness: agent Chrome unavailable; set OBU_USE_DEFAULT_CHROME=1 to fall back to the everyday Chrome." >&2
     exit 1
   fi
 fi
-unset _skip_chrome
+unset _skip_chrome _pinned _RUNTIME
 # Profiles belong to the agent Chrome; another browser has none of its workers.
 [ "${BU_CDP_URL:-}" = "$AGENT_CDP_URL" ] || unset OBU_PROFILE
-# On the everyday Chrome (OBU_USE_DEFAULT_CHROME) upstream would fold every
-# session into its one "default" daemon; keep a daemon per session there too,
-# and never let it exit when idle: each new connection there asks the user to
-# Allow remote debugging again, and brings Chrome to the front.
-if [ -z "${BU_CDP_URL:-}${BU_CDP_WS:-}" ]; then
-  export BH_NAMED_LOCAL_DAEMON=1 BH_IDLE_EXIT=inf
-fi
 
 # --- 3. focus-patch guard --------------------------------------------------
 # agent_helpers.py is a symlink into this repo. helpers._load_agent_helpers()
@@ -125,8 +120,8 @@ if [ -L "$_AH" ] && [ ! -e "$_AH" ]; then
 fi
 unset _AH
 
-# --- 4. stop daemons of ended sessions ----------------------------------------
-# Nothing else stops them (see libexec/reap.py). Detached and at most every 10
+# --- 4. clean up after ended sessions -----------------------------------------
+# Nothing else does (see libexec/reap.py). Detached and at most every 10
 # minutes, so the call it rides on never waits for it.
 _REAP="$HOME/.local/share/open-browser-use/reap"
 if [ -z "$(find "$_REAP.stamp" -mmin -10 2>/dev/null)" ]; then

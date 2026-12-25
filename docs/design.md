@@ -33,39 +33,83 @@ daemon's first tab still raises Chrome once.
 
 ## The wrapper keeps the upstream name
 
-browser-harness tells daemons apart by `BU_NAME`: one name, one daemon, one
-attached tab. Upstream mentions it only for cloud browsers, so every local
-session runs as `default` and they all drive the same tab. Worse, the `default`
-daemon attaches to `pages[0]` of whatever Chrome it finds, which is the tab the
-user is reading.
+Without help every local session runs as `default`: they all drive the same tab,
+and that daemon attaches to whatever Chrome it finds, the user's.
 
 `bin/browser-harness` sits where uv puts the real launcher and `exec`s it after
-setting two variables:
+setting three variables:
 
-- `BU_NAME` from the agent's own session id: `CLAUDE_CODE_SESSION_ID` gives
-  `cc-<first segment>`, `CODEX_THREAD_ID` gives `cx-<first segment>`.
+- `BH_OWNER` from the agent's own session id: `CLAUDE_CODE_SESSION_ID` gives
+  `cc-<first segment>`, `CODEX_THREAD_ID` gives `cx-<first segment>`. A
+  sub-agent, which has its parent's id, names itself with `BU_NAME=sub-<task>`.
 - `BU_CDP_URL` pointing at the agent Chrome, after `open-browser-use start` has made
   sure it is running.
+- `BU_NAME=obu-<port>`, the one daemon attached to it (below).
 
 It also sets what upstream would otherwise get wrong for us:
 
-- `BH_OWNER` to `BU_NAME`. Since 0.1.14 upstream keys tabs by owner, by default
-  the host's session id, and treats a shell with `CLAUDE_CODE_CHILD_SESSION=1`
-  as a sub-agent: a warning on every call and `close_tab()` refused. Claude Code
-  sets that variable in every tool shell, main session included (2026-12-02).
+- `BH_OWNER_IDLE` to a day. After half an hour without a call upstream lets
+  other owners take a session's tabs, among them one that waits for the user to
+  log in.
 - `BH_TAB_MARKER=0`: upstream writes 🐴, the session's name and a mark emoji
   into the page title, so anything reading titles reads them too.
 - `BROWSER_USE_OFFLINE=1` (see Data collection).
-- `BH_NAMED_LOCAL_DAEMON=1`: without `BU_CDP_URL` (`OBU_USE_DEFAULT_CHROME`)
-  upstream folds every `BU_NAME` into one `default` daemon as owners, and the
-  group, tab lock and reaper all key on the daemon's name. There, also
-  `BH_IDLE_EXIT=inf`: upstream stops such a daemon after 30 idle minutes, and
-  each new connection to the everyday Chrome asks the user to Allow again.
+
+A caller that names another browser (`BU_CDP_URL`, `BU_CDP_WS`, a cloud
+browser's id, or the name of its daemon) gets a daemon of its own for it. The
+everyday Chrome (`OBU_USE_DEFAULT_CHROME`) is left to upstream's `default` daemon,
+since each connection there asks the user to Allow it.
 
 It keeps the name `browser-harness` on purpose. Every upstream document and
 example says `browser-harness`; a wrapper called anything else is one an agent
 copying an example will bypass. Anything that depends on an agent remembering a
 flag fails the first time it forgets.
+
+## One daemon for every session
+
+Until v0.3.0 each session had a daemon of its own. On 2026-12-25 there were 19,
+425 MB together, and since each knew only its own session, the tab lock, the
+marks and the stopping of daemons were a second bookkeeping of ours beside
+upstream's. When its pid files changed format, ours saw no session at all and
+restarted Chrome under three (Restarting the shared Chrome).
+
+Upstream's daemon has kept owners apart since 0.1.14: a tab belongs to one owner,
+each owner has its own current tab, events and dialog, and all of it is written
+to `bu-<name>.owners.json` at every change, from which the next daemon takes it
+back. So one daemon serves them all, and that file is what the restart guard
+and the reaper read.
+
+What one daemon for all adds is that its failures reach everyone:
+
+- **It dies in the middle of a script.** Upstream makes sure of a daemon only
+  as a script starts. `_send()` in `agent_helpers.py` starts another when the
+  connection is refused, which means nothing was sent. When it broke off before
+  the answer, upstream returned an empty result, as if all were well; that is
+  now the error `daemon-restarted`.
+- **It hangs.** Upstream takes a daemon that holds its socket and answers nothing
+  for one still starting, and every call waited a minute and failed. After 15 s
+  the helpers kill it.
+- **Two sessions restart it at once** (`--reload`, or both find that Chrome does not
+  answer). Upstream's restart ends by removing the socket and pid file of
+  whichever daemon there is by then; one just started by the other session ran
+  on unreachable. It also waits up to 15 s for a daemon with requests under way.
+  Ours takes the lock that starting one takes, and kills only the process it
+  found when the script began.
+
+Measured on Chrome 159, 2026-12-25, on a second agent Chrome with two profiles:
+
+| | |
+|---|---|
+| 12 sessions in two profiles at once, 12 clicks each | 144 of 144 landed, each in its own tab |
+| A click while five sessions each pull 20 MB results and full-page screenshots | median 23 ms, against 24 ms with a daemon per session |
+| `kill -9`, twice, under six scripts clicking all the time | 204 of 204 clicks counted, 0.3 s at most, 2 calls `daemon-restarted` |
+| five `--reload` in 13 s under six scripts | 0.5 s at most, 3 calls `daemon-restarted`, one daemon left; with upstream's restart, two |
+| a frozen daemon, four sessions calling | each back on its tab after 17 s |
+| Chrome frozen for 12 s | calls time out after 5 s and go on when it answers |
+
+An `alert()` in one session's tab does not hold up the others, and a download is
+reported only to the session whose tab started it. `Browser.setDownloadBehavior`
+is Chrome's, not a session's, as it was.
 
 ## Background input: focus emulation
 
@@ -181,27 +225,22 @@ Chrome to the front. `print()` and `alert()` do block the page, so later
 ## The tab lock
 
 Every session's tabs live in one Chrome, and `switch_tab()`, `js(target_id=)`,
-`close_tab()`, `activate_tab()` and `mark_tab()` take any target id. Nothing
-stopped one session from driving, closing or marking another session's tab.
+`close_tab()`, `activate_tab()` and `mark_tab()` take any target id. The daemon
+refuses one that another session holds with `tab-taken`. A session holds the
+tabs it opened or switched to, and those they opened; the user's own are open to
+anyone. Until v0.3.0 the lock was ours, by tab group, as the daemons did not know
+of each other.
 
-A tab belongs to the session whose tab group holds it. The extension already
-keeps that record (`bhGroup`), so the lock needs no second one: `cdp()` in
-`agent_helpers.py` checks the three CDP calls these helpers make with a target
-id (`Target.attachToTarget`, `activateTarget`, `closeTarget`), and `mark_tab()`
-checks its target, against the worker's `bhOwner`. Another session's tab is
-refused with `tab_locked`, naming the group and the session, while that
-session's daemon answers and it has not called `close_session()`. Ungrouped
-tabs, the user's own, stay open to anyone, as before.
-
-A tab changes hands one way: its session lets go of it. `close_session()` marks
-the session done (`bhCloseSession`), which frees the tabs it keeps for the
-user; a daemon that is gone (the session ended, the reaper stopped it) frees
-them too. The next session that switches to such a tab takes it into its own
-group, so its `close_session()` and the reaper now treat it as that session's;
-opening a tab again makes the first session not done. There is no way to take a
-tab from a running session and no override: an agent would reach for it at the
-first refusal, and a second session rarely needs the tab itself, since logins
-belong to the profile and a tab of its own has them.
+A tab changes hands one way: its session lets go of it. The reaper has the
+daemon release an ended session's tabs. A session that called `close_session()`
+keeps those it marked for the user until another one wants them: the daemon
+does not know that it is done, the extension does (`bhOwner`), so the helpers
+then have the daemon release them first. Either way the tab moves to the group of
+the session that takes it, so its `close_session()` and the reaper treat it as
+that session's. There is no way to take a tab from a running session and no
+override: an agent would reach for it at the first refusal, and a second session
+rarely needs the tab itself, since logins belong to the profile and a tab of its
+own has them.
 
 **A closed tab is reported, not replaced.** When its tab closed, the daemon
 used to attach to its own first tab or a new blank one and run the call there,
@@ -221,20 +260,15 @@ outside was followed by a call that returned `about:blank`. They now go through
 `_aside()`, which passes a lost tab on and swallows the rest, timeouts included
 (a page held by `alert()` does not answer).
 
-`switch_tab()` and `close_tab()` stopped going through `cdp()` in 0.1.14 (they
-ask the daemon by name), so the helpers wrap them to keep them under the lock.
-
-Measured on Chrome 157, 2026-11-19, two sessions (`cc-<id>` from the wrapper,
-`sub-locktest` as a sub-agent's `BU_NAME`) on a second agent Chrome in the
-background: B's `switch_tab`, `js(target_id=)`, `close_tab` and `mark_tab` on
-A's tab each raised `tab_locked`; B kept working in its own tab; A's calls
-after its tab closed raised `tab_gone` (now `tab-closed`) and `new_tab()` recovered; after A's
-`close_session()` B took A's kept tab into its group, A was then refused, and A
-took it back once B's daemon stopped. The check adds about 10 ms to a switch.
+Measured on Chrome 159, 2026-12-25, two sessions in different profiles: B's
+`switch_tab`, `js(target_id=)`, `close_tab`, `activate_tab` and `mark_tab` on A's tab
+each raised `tab-taken`; after A's `close_session()` a third session took the
+tab A had kept, and A was then refused. A's call after its current tab closed
+raised `tab-closed`.
 
 Not copied from agent-browser's `--pin-tab`: the lock is always on rather than
 a flag, since anything that depends on an agent remembering a flag fails the
-first time it forgets; it covers the session's whole group rather than one
+first time it forgets; it covers all of the session's tabs rather than one
 pinned tab; and a `tab-closed` error carries no last URL for recovery.
 
 ## Element refs
@@ -247,8 +281,8 @@ dialog) or had taken its place after a re-render still returned normally.
 role, one per line with a ref: `@e3 button "Sign in"`, plus a field's value
 and `[disabled]`, `[checked]`, `[selected]` or `[expanded]`. `click(ref)` and
 `fill_input(ref, text)` act on them. Each `browser-harness` call is its own
-process, so the refs live in a file beside the daemon's log
-(`bu-<name>.refs`, removed with it by the reaper), recording the tab, the
+process, so the refs live in a file per session (`bu-<session>.refs`, removed
+by the reaper after a week), recording the tab, the
 document (its loader id), the backend node id, role and name of each.
 
 A ref keeps naming one element:
@@ -332,10 +366,9 @@ marked icon into history as the site's real icon.
 
 ## Cleaning up after sessions
 
-Nothing stops a daemon when its session ends, and agents call `close_session()`
-only when they remember to. On one day there were 13 idle daemons, the oldest a
-day old, and the agent Chrome held groups from sessions that ended 16 hours
-earlier.
+Agents call `close_session()` only when they remember to, and nothing says that
+a session has ended. On one day the agent Chrome held groups from sessions that
+ended 16 hours earlier.
 
 `open-browser-use reap` (`libexec/reap.py`) runs detached from the wrapper, at most every ten minutes. A
 session has ended when its agent's own records say so:
@@ -346,18 +379,17 @@ session has ended when its agent's own records say so:
 | `cx-<id>` | its Codex rollout file is a day old |
 | anything else | it has made no browser-harness call for a day |
 
-Claude Code needs both signals so neither alone can stop a live session. For an
-ended session, unmarked tabs close at once and marked ones a day later. A
-mistaken stop costs little: the session's next call starts a new daemon.
+Claude Code needs both signals so neither alone can end a live session. For an
+ended session, unmarked tabs close at once and marked ones a day later, and the
+daemon releases what it held.
 
 A session left open in a terminal never ends by these signals: on 2026-11-26 a
 group last used 25 hours earlier was still open. So the reaper also calls
 `close_session()` for a running session that has made no browser-harness call
 for two hours: its unmarked tabs close, its marked tabs and its name stay, and
-its daemon keeps running, so a later call gets `tab-closed` and opens a new tab
+the daemon sees them close, so a later call gets `tab-closed` and opens a new tab
 rather than acting on a blank page. The last call is the modification time of
-the daemon's log, which `agent_helpers.py` touches when it loads; the daemon
-writes there only when it starts or reattaches.
+`bu-<session>.log`, which `agent_helpers.py` touches when it loads.
 
 Closing a profile's last tab closes its window and unloads the profile
 (docs/profiles.md). The reaper closes grouped tabs only, so before it does it
@@ -377,14 +409,14 @@ quits are kept the same way, and nothing here runs at a quit.
 Every session's tabs live in one Chrome, so restarting it closes work in
 progress. It happened: a restart to load a new extension closed another
 session's login page that the user was about to use. `open-browser-use restart`
-now refuses while another session's daemon is alive, and only `--force`, after
+now refuses while another session has a tab open, and only `--force`, after
 the user agrees, goes ahead. It quits Chrome with SIGTERM: CDP's
 `Browser.close` closed the tabs and left the process, so three restarts on
-2026-12-11 reported success and changed nothing. Who is attached is read with upstream's own reader
-of its pid files, by the reaper too: both once took such a file for a bare
-number, and when it held JSON the guard saw nobody (two restarts under three
-other sessions on 2026-12-11) and the reaper stopped no daemon. When it cannot be
-read, the restart is refused. Browser-wide settings count the same: turning off
+2026-12-11 reported success and changed nothing. Who has a tab open is read from
+the daemon's owners file. It used to be read from upstream's pid files, taken
+for a bare number, and when they held JSON the guard saw nobody (two restarts
+under three other sessions on 2026-12-11). When it cannot be read, the restart
+is refused. Browser-wide settings count the same: turning off
 tab sync once closed every session's groups, because Chrome removes
 account-stored groups from the device when that data type is switched off.
 
@@ -407,7 +439,7 @@ headless Chrome 158 on 2026-12-02:
 | Fork patch | Upstream now |
 |---|---|
 | Mark the driven tab with an attribute instead of a 🐴 title prefix | Still prefixes the title, but `BH_TAB_MARKER=0` leaves it alone (set by the wrapper). The extension's pointer no longer needs the attribute: it shows while the agent's clicks move it |
-| `release_target`, so a stopping daemon kept a tab handed to the user | A stopping daemon closes no tab, marked or not. The reaper sends `release_tabs` before it stops an ended session's daemon, which closes the unmarked tabs that daemon opened itself; `mark_tab()` passes the mark to the daemon so a marked one stays. `close_session()` does not send it: releasing also clears the daemon's word that the current tab closed, and the next call would land on a blank tab |
+| `release_target`, so a stopping daemon kept a tab handed to the user | A stopping daemon closes no tab, marked or not. The reaper sends `release_tabs` for an ended session, which closes the unmarked tabs the daemon opened for it; `mark_tab()` passes the mark to the daemon so a marked one stays. `close_session()` does not send it: releasing also clears the daemon's word that the current tab closed, and the next call would land on a blank tab |
 | `tab_gone` instead of moving to another tab | `tab-closed`, above |
 
 A fourth commit removed the MCP server; `install.sh` removes its command from
@@ -420,7 +452,9 @@ to run `browser-harness --reload`. `install.sh` does not stop such daemons
 itself, so each session is at least told its daemon is being replaced. Either
 way the session loses its place: a fork daemon closes its own unmarked first
 tab as it stops (often the tab `new_tab()` reused for work), and the new daemon
-starts the next call on a new blank tab.
+starts the next call on a new blank tab. The move to one daemon in v0.3.0 costs a
+session its place the same way, once: its tabs stay open in its group, and
+`switch_tab()` takes them again.
 
 ## Data collection
 

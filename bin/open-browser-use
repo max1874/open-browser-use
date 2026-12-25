@@ -228,21 +228,33 @@ fi
 # restart [--force]: e.g. to pick up launch flags. Every agent session shares
 # this browser, so closing it closes their tabs mid-task (2026-10-10 a restart
 # closed another session's login page the user was about to use). Refuse while
-# another session's daemon is alive; --force is for when the user has said it
-# is fine.
+# another session has a tab open; --force is for when the user has said it is
+# fine.
 if [ "${1:-}" = "restart" ]; then
   self=""
   if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then self="cc-${CLAUDE_CODE_SESSION_ID%%-*}"
   elif [ -n "${CODEX_THREAD_ID:-}" ]; then self="cx-${CODEX_THREAD_ID%%-*}"; fi
-  self="${BU_NAME:-$self}"
+  self="${BH_OWNER:-${BU_NAME:-$self}}"
   if [ "${2:-}" != "--force" ]; then
-    # Upstream's own reader of its pid files: this one took them for a bare
-    # number, and once they held JSON it saw no session at all and restarted
-    # under three others (2026-12-11). Not knowing counts as a session.
-    others=$("$BH_PY" -I - "$self" <<'PY'
-import os, sys
+    # The shared daemon writes down which session holds which tabs; a daemon with
+    # a session's name is from before v0.3.0. Not knowing counts as a session:
+    # when upstream's pid files became JSON, this saw nobody and restarted
+    # under three others (2026-12-11).
+    others=$("$BH_PY" -I - "$self" "$PORT" <<'PY'
+import json, os, sys, urllib.request
 from browser_harness import _ipc
 from browser_harness.admin import _pid_number
+
+me, port = sys.argv[1:]
+shared = f"obu-{port}"
+try:
+    sessions = json.loads(_ipc.state_path(shared).read_text())
+except FileNotFoundError:
+    sessions = {}
+try:
+    is_open = {t["id"] for t in json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5))}.__contains__
+except OSError:  # Chrome does not answer; what was open last counts
+    is_open = bool
 
 
 def attached(pid_file):
@@ -256,11 +268,12 @@ def attached(pid_file):
 
 
 files = {p.name[len("bu-"):-len(".pid")]: p for p in sorted(_ipc._RUNTIME.glob("bu-*.pid"))}
-print(*(name for name, p in files.items() if name != sys.argv[1] and attached(p)))
+print(*sorted({name for name, held in sessions.items() if any(map(is_open, held["tabs"]))}
+              .union(name for name, p in files.items() if name != shared and attached(p)) - {me}))
 PY
     ) || others="(could not be read)"
     if [ -n "$others" ]; then
-      echo "open-browser-use: not restarting — other sessions have live daemons: $others" >&2
+      echo "open-browser-use: not restarting — other sessions are using it: $others" >&2
       echo "  Closing Chrome would close their tabs. Ask the user, then use restart --force." >&2
       exit 2
     fi
