@@ -125,7 +125,7 @@ viewport), read the matching file in `interaction-skills/` next to this one.
 
 ## When it does not connect
 
-"The agent Chrome closed moments ago" means the user quit it or is restarting
+"The agent Chrome is closing or closed moments ago" means the user quit it or is restarting
 the Mac: do other work and try again after the time it names. Do not start
 Chrome yourself.
 

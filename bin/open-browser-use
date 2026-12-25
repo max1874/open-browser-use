@@ -208,15 +208,25 @@ if [ "${1:-}" = "restart" ]; then
   if [ "${2:-}" != "--force" ]; then
     # Upstream's own reader of its pid files: this one took them for a bare
     # number, and once they held JSON it saw no session at all and restarted
-    # under three others (2026-12-11). It says no when `ps` is slow, so the
-    # daemon is asked too. Not knowing counts as a session.
+    # under three others (2026-12-11). Not knowing counts as a session.
     others=$("$BH_PY" -I - "$self" <<'PY'
-import sys
+import os, sys
 from browser_harness import _ipc
-from browser_harness.admin import _pending_pid_record
+from browser_harness.admin import _pid_number
+
+
+def attached(pid_file):
+    try:
+        os.kill(_pid_number(pid_file), 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, TypeError):  # may not signal it (Codex's sandbox), or unreadable
+        pass
+    return True
+
 
 files = {p.name[len("bu-"):-len(".pid")]: p for p in sorted(_ipc._RUNTIME.glob("bu-*.pid"))}
-print(*(n for n, p in files.items() if n != sys.argv[1] and (_pending_pid_record(p) or _ipc.ping(n, timeout=1))))
+print(*(name for name, p in files.items() if name != sys.argv[1] and attached(p)))
 PY
     ) || others="(could not be read)"
     if [ -n "$others" ]; then
@@ -256,8 +266,10 @@ alive && { ensure_window 1; exit 0; }
 if [ "${2:-}" = "--for-agent" ] && [ -e "$DATA/Local State" ]; then
   saved=$(stat -f %m "$DATA/Local State" "$DATA"/*/Preferences 2>/dev/null | sort -n | tail -1)
   left=$((saved + QUIT_GRACE - $(date +%s)))
+  # Still closing: it no longer answers, and has not saved its files yet.
+  pgrep -qf -- "--user-data-dir=$DATA --profile-directory" && left=$QUIT_GRACE
   if [ "$left" -gt 0 ]; then
-    echo "open-browser-use: the agent Chrome closed moments ago, perhaps because the Mac is restarting, so it is not opened for another $left s." >&2
+    echo "open-browser-use: the agent Chrome is closing or closed moments ago, perhaps because the Mac is restarting, so it is not opened for another $left s." >&2
     echo "  Try again then; the user can open it now with: open-browser-use start" >&2
     exit 3
   fi

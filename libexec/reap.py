@@ -43,7 +43,7 @@ it again. So each profile keeps one tab outside every group.
 import glob, json, os, sys, time, urllib.request
 from pathlib import Path
 from browser_harness import _ipc as ipc
-from browser_harness.admin import _pending_pid_record, restart_daemon
+from browser_harness.admin import _pid_number, restart_daemon
 
 HOME = os.path.expanduser("~")
 HOUR, DAY = 3600, 86400
@@ -55,6 +55,8 @@ now = time.time()
 def alive(pid):
     try:
         os.kill(pid, 0)
+        return True
+    except PermissionError:  # Codex's sandbox: it runs, we may not signal it
         return True
     except (OSError, OverflowError):
         return False
@@ -113,21 +115,16 @@ def unused(name):
         return float("inf")
 
 
-def running(name):
-    """Whether the session's daemon runs, by upstream's own reader of its pid file
-    (ours took the file for a bare number, and once it held JSON no daemon was
-    ever stopped, found 2026-12-25), or by asking it: the reader also says no
-    when `ps` is slow."""
-    return bool(_pending_pid_record(Path(ipc._RUNTIME) / f"bu-{name}.pid")) or ipc.ping(name, timeout=1)
-
-
 me = os.environ.get("BU_NAME")
 
 for pid_file in sorted(glob.glob(str(ipc._RUNTIME / "bu-*.pid"))):
     name = os.path.basename(pid_file)[len("bu-"):-len(".pid")]
     if name == me:
         continue
-    if not ended(name) and running(name):
+    # Upstream's own reader: ours took the file for a bare number, and once it
+    # held JSON no daemon was ever stopped (found 2026-12-25).
+    pid = _pid_number(Path(pid_file))
+    if not ended(name) and (pid is None or alive(pid)):
         continue
     try:
         release(name)
@@ -138,7 +135,7 @@ for pid_file in sorted(glob.glob(str(ipc._RUNTIME / "bu-*.pid"))):
     # The daemon keeps its tabs in this file and takes them back when it starts
     # again; they are free now, and another session may take them.
     ipc.state_path(name).unlink(missing_ok=True)
-    print(f"reap: {name}: " + ("still running" if running(name) else "stopped"))
+    print(f"reap: {name}: " + ("still running" if pid and alive(pid) else "stopped"))
 
 # Daemon logs: one per name ever used, never removed (170 on 2026-10-12), and
 # the element refs agent_helpers.py keeps beside them.
