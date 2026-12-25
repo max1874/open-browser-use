@@ -43,7 +43,7 @@ with one agent Chrome (one `--user-data-dir`, one CDP port) holding two profiles
 | 4 | Are logins separate? | Yes: a cookie set on example.com in one profile is absent in the other |
 | 5 | Is the extension per profile? | Yes, each profile runs its own service worker, told apart by `browserContextId` |
 | 6 | Can the extension open a tab in its own profile without raising Chrome? | Yes: `chrome.tabs.create({active: false})` from that profile's worker; Finder stayed frontmost |
-| 7 | Can a profile window be opened without raising Chrome? | No. Both the Chrome binary and `open -g -n … --profile-directory=X` raised Chrome over Finder, and a URL passed along is ignored (a New Tab Page opens) |
+| 7 | Can a profile window be opened without raising Chrome? | Not by launching Chrome (since 2026-12-25 it is not launched, below). Both the Chrome binary and `open -g -n … --profile-directory=X` raised Chrome over Finder, and a URL passed along is ignored (a New Tab Page opens) |
 | 8 | Can a cold start open several profiles? | No. Without `--profile-directory` Chrome shows the profile picker, or with the picker turned off opens one profile or none, whatever Local State lists as last active and with session restore on |
 | 9 | Does an idle worker stay reachable? | Not by itself: it stops after 30 s. One that calls an extension API every 20 s was still running after 77 s; one without was gone |
 
@@ -65,20 +65,35 @@ opens the calling session's; Local State maps the name to its directory.
 Preferences and the extension check cover every profile.
 
 **Finding the profile's worker** (`agent_helpers.py`): every worker keeps
-itself running (9) and stores the name of its profile. Chrome tells an
-extension nothing about its profile, so the name is given from outside: when no
-worker has the session's profile name, the helpers open a window of that
-profile (`open-browser-use window Work`), take the context of the tab that
-appears, and name that context's worker. The window's tab is the next one it
-hands out. This raises Chrome (7), once per profile after a Chrome start or
-after all of a profile's windows were closed; a profile with a window open
-costs nothing. If that profile has no worker, the helpers raise an error that
-says how to install the extension there, rather than use another profile's
-logins.
+itself running (9). Chrome tells an extension nothing about its profile, but
+`chrome://version` shows the profile's folder, so each worker is asked once,
+through a background tab, and keeps the answer; Local State maps the session's
+profile name to a folder, so renaming a profile changes nothing here.
+
+When no worker is in that folder, the profile is not loaded, and
+`open-browser-use load Work` has the running Chrome load it. A second Chrome
+started on the same data directory hands its command line to the first over a
+Unix socket (`SingletonSocket`) and exits; the launcher writes that message
+itself, with `--no-startup-window`. Chrome then loads the profile and starts its
+extensions with no window, and the worker opens the first one unfocused.
+Measured on Chrome 159 (a second Mac), 2026-12-25, sampling the frontmost app
+every 0.1 s: loading a second profile, two sessions loading it at once, and a
+call after every window had been closed never brought Chrome to the front, and
+the first tab was there in 0.3 s.
+
+Until then the helpers launched Chrome with `--profile-directory`. That raised
+it every time (7), and stopped working once Chrome had updated itself on disk
+under the running one: on 2026-12-11, with 158.0.8127.108 running and .109
+installed, no window ever opened and sessions got "the extension did not start"
+until Chrome was restarted. The same error on 2026-12-21, with an update from
+12-18 on disk, fits but was not established.
+
+If the profile has no worker after that, the helpers raise an error that says
+what to look at, rather than use another profile's logins.
 
 **Opening a tab** (`new_tab`): CDP opens tabs only in the last used profile (2),
 so the tab comes from the worker: `bhOpenTab()` opens it in the background in
-the profile's last focused window, or in a new unfocused window. The daemon's
+the profile's last focused window, or in a new unfocused window when it has none. The daemon's
 own blank tab is reused when it is in the right profile and closed when it is
 not. Everything after that is unchanged. `goto_url()` checks the same: when the
 session's tab is gone, the daemon's replacement lands in the last used profile,

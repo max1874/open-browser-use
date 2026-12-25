@@ -77,6 +77,7 @@ press_key(key, modifiers=0)    dispatch_key(selector, key="Enter")
 upload_file(target, path)      capture_screenshot(path=None, full=False, max_dim=None)
 list_tabs()  current_tab()  switch_tab(target)  close_tab(target=None)  ensure_real_tab()
 iframe_target(url_substr)      http_get(url, headers=None)
+wait_for("text", "or this", timeout=30)                 wait_for(js="expression")   gone=True for the opposite
 name_session(title)  mark_tab("handoff" | "deliverable" | None, target=None)  close_session()
 snapshot() -> str              click("@e3")             fill_input("@e5", text)
 ```
@@ -86,14 +87,18 @@ Nothing else exists: there is no `screenshot`, `goto` or `navigate`.
 ## Working a page
 
 - **Wait for a condition, not a duration.** After a navigation `wait_for_load()`;
-  for content an app renders later `wait_for_element(selector)`; after a submit
-  `wait_for_network_idle()`. A fixed `time.sleep()` longer than a second is
-  almost always one of these.
+  then for what you expect: `wait_for("Saved", "Failed")` returns the text that
+  appeared, `wait_for(js="…")` a truthy value, `wait_for("Loading", gone=True)`
+  its end. It raises with what the page shows instead, so no loop, sleep or check
+  of your own is needed. Text already on the page counts at once: name one that
+  only the outcome shows. `wait_for_network_idle()` when nothing visible tells.
 - **Act through refs.** `snapshot()` lists the page's buttons, links, fields
   and other controls as `@e3 button "Sign in"`; a long page has hundreds, so
   filter before printing:
   `print("\n".join(l for l in snapshot().splitlines() if "Sign" in l))`.
-  Then `click("@e3")` or `fill_input("@e5", "text")`. They raise instead of
+  Then `click("@e3")` or `fill_input("@e5", "text")`. `click` prints what it
+  changed, new controls with their refs included: use those, with no wait or
+  snapshot in between. They raise instead of
   acting when the element is hidden, disabled or covered (a banner, a dialog:
   deal with it first), or when the page changed and the ref no longer names one
   element: take a new `snapshot()`. Do not fall back to its coordinates.

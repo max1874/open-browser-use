@@ -1,6 +1,6 @@
 // Called by agent_helpers.py over CDP (Runtime.evaluate on this worker):
-//   bhProfile() / bhSetProfile(name, targetId)  which agent profile this is (docs/profiles.md);
-//                                         targetId is the tab of the window opened to find out
+//   bhProfileDir() / bhSetProfileDir(dir, targetId)  which Chrome profile this is (docs/profiles.md);
+//                                         targetId is the tab it was read in
 //   bhOpenTab()                           new_tab(): a background tab in this profile
 //   bhGroup(targetId, key, defaultTitle)  after every new_tab(): put the tab in its session's group
 //   bhNameSession(key, title)             name_session(): retitle the session's group
@@ -30,7 +30,7 @@ setInterval(() => chrome.runtime.getPlatformInfo(), 20e3);
 // worker script even though the manifest is new (seen 2026-10-10, Chrome 154).
 // Bump it with agent_helpers.py's _GROUPS_API whenever the extension's code
 // changes: the reload also brings a new content script, to pages loaded after it.
-self.bhApi = 13;
+self.bhApi = 14;
 
 const COLORS = ["blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
 
@@ -40,6 +40,12 @@ function colorFor(key) {
   return COLORS[h % COLORS.length];
 }
 
+// Every change of the two tables below reads the whole table and writes it back.
+// One at a time, or sessions that call at the same moment undo each other:
+// with four, three lost their group and a marked tab was closed (2026-12-25).
+let last = Promise.resolve();
+const inTurn = (change) => (last = last.then(change, change));
+
 // { [key]: { groupId?, title?, done? } } — the title is kept so a group
 // recreated after its last tab closed gets the session's name back; done says
 // the session called close_session() and has not opened a tab since.
@@ -47,11 +53,11 @@ async function sessions() {
   return (await chrome.storage.local.get("sessions")).sessions || {};
 }
 
-async function saveSession(key, patch) {
+const saveSession = (key, patch) => inTurn(async () => {
   const all = await sessions();
   all[key] = { ...all[key], ...patch };
   await chrome.storage.local.set({ sessions: all });
-}
+});
 
 async function liveGroup(groupId) {
   if (groupId === undefined) return null;
@@ -62,15 +68,14 @@ async function liveGroup(groupId) {
   }
 }
 
-// The profile name ("Work"), given by agent_helpers.py when it opened a window
-// of this profile to find its worker; Chrome tells an extension nothing about
-// its profile. That window's tab is the next one bhOpenTab() hands out.
-self.bhProfile = async () => (await chrome.storage.local.get("profile")).profile || null;
+// The profile's directory ("Profile 3"), which agent_helpers.py reads in a tab
+// of this profile, since Chrome tells an extension nothing about its profile.
+// That tab is the next one bhOpenTab() hands out.
+self.bhProfileDir = async () => (await chrome.storage.local.get("profileDir")).profileDir || null;
 let spare; // that tab's id; the worker keeps itself running (above), so it is not lost
-self.bhSetProfile = async (name, targetId) => {
-  await chrome.storage.local.set({ profile: name });
+self.bhSetProfileDir = async (dir, targetId) => {
+  await chrome.storage.local.set({ profileDir: dir });
   spare = await tabIdOf(targetId);
-  return { profile: name };
 };
 
 // A background tab in this profile: the spare one if it is still an empty
@@ -119,30 +124,39 @@ async function tabIdOf(targetId) {
   return target ? target.tabId : undefined;
 }
 
+// Reloading a stale worker clears storage.session, so agent_helpers.py leaves
+// the tab status in storage.local first. Nothing reads it before it is back:
+// another session's close_session() in between would close marked tabs.
+const restored = (async () => {
+  const { carried } = await chrome.storage.local.get("carried");
+  if (!carried) return;
+  await chrome.storage.session.set({ status: carried });
+  await chrome.storage.local.remove("carried");
+})();
+
 // Tab status is kept here, not in the page, so it survives navigation.
 // { [tabId]: "deliverable" | "handoff" }
 async function statuses() {
+  await restored;
   return (await chrome.storage.session.get("status")).status || {};
 }
 
-self.bhMarkTab = async (targetId, status) => {
-  const tabId = await tabIdOf(targetId);
-  if (tabId === undefined) return { error: "tab not found" };
+const setStatus = (tabId, status) => inTurn(async () => {
   const all = await statuses();
   if (status) all[tabId] = status;
   else delete all[tabId];
   await chrome.storage.session.set({ status: all });
+});
+
+self.bhMarkTab = async (targetId, status) => {
+  const tabId = await tabIdOf(targetId);
+  if (tabId === undefined) return { error: "tab not found" };
+  await setStatus(tabId, status);
   chrome.tabs.sendMessage(tabId, { type: "bh-status", status: status || null }).catch(() => {});
   return { tabId };
 };
 
-chrome.tabs.onRemoved.addListener(async (tabId) => {
-  const all = await statuses();
-  if (tabId in all) {
-    delete all[tabId];
-    await chrome.storage.session.set({ status: all });
-  }
-});
+chrome.tabs.onRemoved.addListener((tabId) => setStatus(tabId, null));
 
 self.bhNameSession = async (key, title) => {
   await saveSession(key, { title });
@@ -206,9 +220,11 @@ self.bhReapSession = async (key, all) => {
     kept = tabs.length - close.length;
   }
   if (!kept) {
-    const latest = await sessions();
-    delete latest[key];
-    await chrome.storage.local.set({ sessions: latest });
+    await inTurn(async () => {
+      const latest = await sessions();
+      delete latest[key];
+      await chrome.storage.local.set({ sessions: latest });
+    });
   }
   return { closed, kept };
 };

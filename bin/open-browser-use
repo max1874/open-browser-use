@@ -4,7 +4,7 @@
 #   open-browser-use [start]            start it unless it is running
 #   open-browser-use start --for-agent  the same, but not just after it was quit (the wrapper does this)
 #   open-browser-use restart [--force]  quit and relaunch it
-#   open-browser-use window PROFILE     open a window of a Chrome profile (agent_helpers.py does this)
+#   open-browser-use load PROFILE       load a Chrome profile, with no window (agent_helpers.py does this)
 #   open-browser-use reap               clean up after ended sessions (../libexec/reap.py)
 #   open-browser-use restore-login      put back logins a start saved and Chrome has since lost (backup_logins)
 #
@@ -36,11 +36,11 @@ BH_PY="$HOME/.local/share/uv/tools/browser-harness/bin/python3"
 BACKUPS="${OBU_LOGIN_BACKUPS:-$(dirname "$DATA")/login-backups}"
 QUIT_GRACE=120  # seconds after Chrome closed in which an agent's call does not start it
 
-usage() { echo "usage: open-browser-use [start | restart [--force] | window PROFILE | reap | restore-login | --version]" >&2; exit 2; }
+usage() { echo "usage: open-browser-use [start | restart [--force] | load PROFILE | reap | restore-login | --version]" >&2; exit 2; }
 case "${1:-start}" in
   --version) sed -n 's/.*"version": *"\([^"]*\)".*/open-browser-use \1/p' "$REPO/extension/manifest.json"; exit 0 ;;
   start|restart|restore-login) ;;
-  window) [ -n "${2:-}" ] || usage ;;
+  load) [ -n "${2:-}" ] || usage ;;
   reap) [ -x "$BH_PY" ] || exit 0; exec "$BH_PY" -I "$REPO/libexec/reap.py" ;;
   *) usage ;;
 esac
@@ -55,15 +55,46 @@ fi
 
 alive() { curl -sf -m 1 "$ENDPOINT" >/dev/null 2>&1; }
 
+# The agent Chrome's main process, answering or not: a program without options
+# before these, not a shell whose command line mentions them, since restart
+# kills this.
+chrome_pid() { pgrep -f -- "^/([^ ]| [^-])*/Contents/MacOS/([^ ]| [^-])* --user-data-dir=$DATA --profile-directory"; }
+
+# Have the running Chrome load the profile in directory $1, which starts its
+# extensions, without opening a window: nothing comes to the front. It is asked
+# over the socket through which a second Chrome hands its command line to the
+# first. Launching that second Chrome (`open -n`) did the same until Chrome had
+# updated itself on disk: then the new version never reached the old one still
+# running (2026-12-11: 158.0.8127.109 and .108), and it always raised Chrome.
+load_profile() {
+  python3 -I - "$DATA" "$1" <<'PY'
+import os, socket, sys
+
+data, profile = sys.argv[1:]
+try:
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(20)
+        s.connect(os.readlink(f"{data}/SingletonSocket"))
+        s.sendall("\0".join(["START", "/", "chrome", f"--user-data-dir={data}", f"--profile-directory={profile}",
+                             "--no-startup-window"]).encode())
+        s.shutdown(socket.SHUT_WR)
+        answer = s.recv(64).decode()
+except OSError as e:
+    answer = str(e)
+if answer != "ACK":  # SHUTDOWN while it quits
+    sys.exit(f"open-browser-use: the agent Chrome did not load its profile \"{profile}\" ({answer or 'no answer'}).\n"
+             "  Try again in a minute. If it stays so, ask the user to agree to: open-browser-use restart")
+PY
+}
+
 # A Chrome without a window takes the front when it opens one, despite `open -g`
 # at launch, and for the first tab CDP opens later (Chrome 157, 2026-11-11). The
 # extension's windows.create({focused: false}) does not, so a cold start opens
 # no window and this opens the first one, before any daemon asks CDP for a tab.
-# TRIES tenths of a second to wait for the extension's worker; without one the
-# daemon's first tab still raises Chrome.
+# $1 is the tenths of a second to wait for the extension's worker; fails without one.
 ensure_window() {
   curl -sf -m 1 "http://127.0.0.1:$PORT/json/list" | grep -q '"type": "page"' && return
-  "$BH_PY" -I - "$ENDPOINT" "$1" <<'PY' || echo "open-browser-use: no extension to open a window in the background; Chrome may come to the front" >&2
+  "$BH_PY" -I - "$ENDPOINT" "$1" <<'PY'
 import asyncio, json, sys, urllib.request, websockets
 
 async def main(endpoint, tries):
@@ -89,6 +120,8 @@ async def main(endpoint, tries):
 asyncio.run(main(sys.argv[1], int(sys.argv[2])))
 PY
 }
+
+no_window() { echo "open-browser-use: no extension to open a window in the background; Chrome may come to the front" >&2; }
 
 # The directory of the Chrome profile with this name; without one, the last used.
 profile_dir() {
@@ -178,13 +211,9 @@ if [ "$1" = "restore-login" ]; then
   exit 0
 fi
 
-# window PROFILE: on a running Chrome, which then comes to the front: neither
-# `open -g` nor any launch flag keeps it back (Chrome 156, 2026-11-05).
-if [ "$1" = "window" ]; then
+if [ "$1" = "load" ]; then
   alive || { echo "open-browser-use: the agent Chrome is not running" >&2; exit 1; }
   dir=$(profile_dir "$2") || exit 1
-  # Without the extension the window is of no use to agent_helpers.py, and
-  # every retry would raise Chrome again.
   python3 -I - "$DATA/$dir/Secure Preferences" "$EXTENSION" 2>/dev/null <<'PY' || { echo "open-browser-use: the extension is not installed in the Chrome profile \"$2\".
   Once, in that profile: chrome://extensions → Developer mode → Load unpacked → $EXTENSION" >&2; exit 1; }
 import json, os, sys
@@ -192,7 +221,8 @@ import json, os, sys
 settings = json.load(open(sys.argv[1]))["extensions"]["settings"].values()
 sys.exit(not any(os.path.realpath(s.get("path", "")) == os.path.realpath(sys.argv[2]) for s in settings))
 PY
-  exec open -g -n -a "${OBU_CHROME_APP:-Google Chrome}" --args --user-data-dir="$DATA" --profile-directory="$dir"
+  load_profile "$dir"
+  exit
 fi
 
 # restart [--force]: e.g. to pick up launch flags. Every agent session shares
@@ -235,28 +265,25 @@ PY
       exit 2
     fi
   fi
-  if alive; then
-    "$BH_PY" -I - "$ENDPOINT" <<'PY'
-import asyncio, json, sys, urllib.request, websockets
-
-async def main(endpoint):
-    ws_url = json.load(urllib.request.urlopen(endpoint))["webSocketDebuggerUrl"]
-    async with websockets.connect(ws_url) as ws:
-        await ws.send(json.dumps({"id": 1, "method": "Browser.close"}))
-        try:
-            await asyncio.wait_for(ws.recv(), 5)
-        except Exception:
-            pass
-
-asyncio.run(main(sys.argv[1]))
-PY
+  # SIGTERM is an ordinary quit. CDP's Browser.close closed the tabs but left
+  # the process, which went on as before (2026-12-11, three restarts).
+  if pid=$(chrome_pid); then
+    kill -TERM $pid
     i=0
-    while pgrep -f "user-data-dir=$DATA" >/dev/null && [ "$i" -lt 40 ]; do sleep 0.5; i=$((i + 1)); done
+    while chrome_pid >/dev/null && [ "$i" -lt 40 ]; do sleep 0.5; i=$((i + 1)); done
+  fi
+  if alive || chrome_pid >/dev/null; then
+    echo "open-browser-use: the agent Chrome (process ${pid:-unknown}) did not quit; not restarted" >&2
+    exit 1
   fi
 fi
 
 # The user may have closed every window; Chrome keeps running without one.
-alive && { ensure_window 1; exit 0; }
+# A profile's worker ends with its last window, so without one it is loaded again.
+if alive; then
+  ensure_window 1 || { load_profile "$(profile_dir "${OBU_PROFILE:-}" || profile_dir)" && ensure_window 50; } || no_window
+  exit 0
+fi
 
 # macOS quits Chrome early in a restart or shutdown, and cancels it when Chrome
 # comes back, as relaunching it did until 2026-11-28. An agent's call must not
@@ -267,7 +294,7 @@ if [ "${2:-}" = "--for-agent" ] && [ -e "$DATA/Local State" ]; then
   saved=$(stat -f %m "$DATA/Local State" "$DATA"/*/Preferences 2>/dev/null | sort -n | tail -1)
   left=$((saved + QUIT_GRACE - $(date +%s)))
   # Still closing: it no longer answers, and has not saved its files yet.
-  pgrep -qf -- "--user-data-dir=$DATA --profile-directory" && left=$QUIT_GRACE
+  chrome_pid >/dev/null && left=$QUIT_GRACE
   if [ "$left" -gt 0 ]; then
     echo "open-browser-use: the agent Chrome is closing or closed moments ago, perhaps because the Mac is restarting, so it is not opened for another $left s." >&2
     echo "  Try again then; the user can open it now with: open-browser-use start" >&2
@@ -333,7 +360,7 @@ open -g -n -a "${OBU_CHROME_APP:-Google Chrome}" --args \
 
 i=0
 while [ "$i" -lt 60 ]; do
-  alive && { ensure_window 50; exit 0; }
+  alive && { ensure_window 50 || no_window; exit 0; }
   sleep 0.5
   i=$((i + 1))
 done

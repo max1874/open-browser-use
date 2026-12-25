@@ -27,8 +27,9 @@ sampling the frontmost app every 0.1 s:
 So `open-browser-use start` launches with `--no-startup-window` and has the
 extension's worker, which runs without a window, open the first one unfocused
 before any daemon asks CDP for a tab. It does the same when Chrome is up but the
-user has closed every window. Without the extension the daemon's first tab
-still raises Chrome once.
+user has closed every window, loading the profile again first when its worker
+ended with its last window (docs/profiles.md). Without the extension the
+daemon's first tab still raises Chrome once.
 
 ## The wrapper keeps the upstream name
 
@@ -285,6 +286,37 @@ anything else is still clicked by coordinates. Its wait for animation frames
 before measuring is left out too: a background tab may not run them, and an
 instant `scrollIntoView` is measured at once.
 
+**What a click changed.** `click(ref)` looks at the page before and after and
+prints the difference: a new address, new controls with their refs, controls
+whose state changed, new lines of text, or a dialog. Agents did that in a call
+of their own after nearly every click, usually behind a fixed wait. It checks
+every 0.1 s until the page holds still, and gives a page that does nothing 0.6 s; what
+comes later is for `wait_for()`. At most 12 controls and 5 lines are printed.
+Because it reads the page between two clicks, refs that are no longer on the
+page are kept, so one from before a re-render is still found by role and name.
+An element whose name changed gets a new ref: a script that clicks the ref of
+"Next" twice must not press the "Submit" the same button has turned into.
+Measured on Chrome 159, 2026-12-25: 0.35 s for a menu, 0.45 s for GitHub's Code
+menu among 187 controls, 1.0 s when nothing changes, 3.9 s on a Wikipedia
+article with 3,590 controls, where a snapshot alone takes 1.6 s. So while it
+waits it compares only the address, the text and the size of the page, and reads
+the controls once at the end; `click(ref, report=False)` skips the look.
+
+A click that opens an `alert()` gets no answer from Chrome until the dialog is
+handled, and the call that followed waited another 30 s. The helpers now ask the
+daemon whether a dialog is open first, and `click()` prints it (5 s).
+
+## Waiting
+
+`wait_for("Saved", "Failed")` returns the first of the texts the page shows,
+`wait_for(js="…")` the first truthy value, and `gone=True` waits for the
+opposite. After `timeout` it raises with the address and the end of the page's
+text, since a wait that only returns False lets the script go on and act on the
+wrong page. It survives a navigation, and stops at once for a dialog, a lost tab
+or a script that does not parse. Of 440 minutes that Claude Code sessions spent
+in browser calls from 2026-12-11 to 12-25, 113 were in loops written by hand for
+this and at least 81 in fixed sleeps.
+
 ## The pointer
 
 `click_at_xy()` and `scroll()` write the target point onto `<html>` as an
@@ -327,8 +359,7 @@ rather than acting on a blank page. The last call is the modification time of
 the daemon's log, which `agent_helpers.py` touches when it loads; the daemon
 writes there only when it starts or reattaches.
 
-Closing a profile's last tab closes its window and unloads the profile, and its
-next session can only open it again by bringing Chrome to the front
+Closing a profile's last tab closes its window and unloads the profile
 (docs/profiles.md). The reaper closes grouped tabs only, so before it does it
 makes sure the profile has one tab outside every group, an empty one if need be;
 that tab stays.
@@ -347,7 +378,9 @@ Every session's tabs live in one Chrome, so restarting it closes work in
 progress. It happened: a restart to load a new extension closed another
 session's login page that the user was about to use. `open-browser-use restart`
 now refuses while another session's daemon is alive, and only `--force`, after
-the user agrees, goes ahead. Who is attached is read with upstream's own reader
+the user agrees, goes ahead. It quits Chrome with SIGTERM: CDP's
+`Browser.close` closed the tabs and left the process, so three restarts on
+2026-12-11 reported success and changed nothing. Who is attached is read with upstream's own reader
 of its pid files, by the reaper too: both once took such a file for a bare
 number, and when it held JSON the guard saw nobody (two restarts under three
 other sessions on 2026-12-11) and the reaper stopped no daemon. When it cannot be
