@@ -175,10 +175,12 @@ def _current(sw):
     if api == _GROUPS_API:
         return sw
     # A reload clears storage.session, i.e. every session's tab status (tab
-    # ids survive it), so carry them across.
+    # ids survive it), so the new script finds them in storage.local; should the
+    # old one come back instead, they are put back from here.
     status = _eval_in(sw, "chrome.storage.session.get('status').then(r => r.status || {})") or {}
     try:
-        _eval_in(sw, "chrome.runtime.reload()")
+        _eval_in(sw, "void chrome.storage.session.get('status').then(r => chrome.storage.local.set("
+                     "{carried: r.status || {}})).then(() => chrome.runtime.reload())")
     except Exception:
         pass  # the reload tears down the session it was sent on
     for _ in range(30):
@@ -186,11 +188,11 @@ def _current(sw):
         fresh = next((w for w in _find_groups_workers() if w["browserContextId"] == sw["browserContextId"]
                       and w["targetId"] != sw["targetId"]), None)  # not the old one on its way out
         api = fresh and _eval_in(fresh, "self.bhApi")
-        if api and status:  # whatever version came back: they are lost otherwise
-            _eval_in(fresh, f"chrome.storage.session.set({{status: {json.dumps(status)}}})")
-            status = None
         if api == _GROUPS_API:
             return fresh
+        if api and status:
+            _eval_in(fresh, f"chrome.storage.session.set({{status: {json.dumps(status)}}})")
+            status = None
     return None
 
 
@@ -241,14 +243,15 @@ def _load_profile():
             if sw["browserContextId"] in others:
                 continue
             try:
-                if (sw := _current(sw)) and _dir_of(sw) == want:
-                    return sw
+                current = _current(sw)
+                if current and _dir_of(current) == want:
+                    return current
                 others.add(sw["browserContextId"])
             except Exception:
                 pass  # it is still starting
         time.sleep(0.1)
     raise RuntimeError(
-        f'Chrome loaded the profile "{_PROFILE}", but the Open Browser Use extension did not start in it. Ask the '
+        f'Chrome loaded the profile "{_PROFILE}", but the Open Browser Use extension of this version did not start in it. Ask the '
         f'user to look at chrome://extensions in that profile: Developer mode and the extension must be on. If '
         f'they are, `open-browser-use restart` starts Chrome afresh (it refuses while other sessions are attached).')
 
@@ -499,7 +502,12 @@ def _agent_input(fn):
                 raise
         finally:
             try:
-                r = None if _dialog() else _aside("Runtime.evaluate", expression=_INPUT_TAKE, returnByValue=True)
+                if dialog := _dialog():
+                    r = None
+                    print(f"the page opened a dialog: {dialog}; "
+                          'cdp("Page.handleJavaScriptDialog", accept=True or False) answers it')
+                else:
+                    r = _aside("Runtime.evaluate", expression=_INPUT_TAKE, returnByValue=True)
             except RuntimeError as e:  # this took the daemon's one word that the tab is gone
                 raise RuntimeError(f"{str(e).split(':')[0]}: the input was sent, then its tab was lost. "
                                    "Open another with new_tab().") from None
@@ -590,6 +598,12 @@ def js(expression, target_id=None):
 
 
 _page_js = js
+# Whether JavaScript takes a value for true, and the value if it can be returned: an element cannot.
+_TRUTHY = """(async () => {
+  const v = await (%s
+  );
+  return [!!v, v && typeof v === "object" && !Array.isArray(v) && Object.getPrototypeOf(v) !== Object.prototype ? true : v];
+})()"""
 
 
 def wait_for(*texts, js=None, gone=False, timeout=30.0):
@@ -607,9 +621,13 @@ def wait_for(*texts, js=None, gone=False, timeout=30.0):
         if dialog := _dialog():
             raise RuntimeError(f"wait_for: the page has a dialog open: {dialog}")
         try:
-            value = _page_js(js or "document.body.innerText")
-            seen = value if js else next((t for t in texts if t in value or t.upper() in value), None)
-            if bool(seen) != gone:
+            if js:
+                met, seen = _page_js(_TRUTHY % js.strip().rstrip(";"))
+            else:
+                shown = _page_js("document.body.innerText")
+                seen = next((t for t in texts if t in shown or t.upper() in shown), None)
+                met = bool(seen)
+            if met != gone:
                 return seen or True
             problem = ""
         except RuntimeError as e:
@@ -729,12 +747,14 @@ def _controls():
     """{ref: description} of the page's interactive elements; remembers what each ref names."""
     tid, doc, old = _bh.current_tab()["targetId"], _document(), _load_refs()
     refs = old.get("refs", {}) if old.get("target") == tid else {}
-    known = {(e["node"], e["doc"]): r for r, e in refs.items()}
+    # An element that got another name gets another ref: a button that turned from
+    # "Next" into "Submit" must not be clicked by the ref of "Next".
+    known = {(e["node"], e["doc"], e["role"], e["name"]): r for r, e in refs.items()}
     nodes = list(_interactive())
     count = collections.Counter((role, name) for _, role, name, _ in nodes)
     n, now = old.get("next", 1), {}
     for node, role, name, ax in nodes:
-        ref = known.get((node, doc))
+        ref = known.get((node, doc, role, name))
         if not ref:  # numbers are never reused, so an old ref cannot name a new element
             ref, n = f"e{n}", n + 1
         # Refs that are not on the page now stay: click() looks at the page twice,
@@ -798,12 +818,13 @@ def _call_on(node, function, *args):
 
 
 def _press(ref, node):
+    """Click the element; True if the page answered with a dialog."""
     at = _call_on(node, _PRESS_POINT)
     if "error" in at:
         raise RuntimeError(f"{ref} {at['error']}; nothing was clicked")
     click_at_xy(at["x"], at["y"])
     if _dialog():
-        return  # the press reached it: the page answered with a dialog
+        return True
     try:
         landed = _orig_cdp("Runtime.evaluate", expression=_PRESS_TAKE, returnByValue=True)["result"].get("value")
     except Exception:
@@ -830,13 +851,13 @@ def _look(page):
     return {"doc": page["doc"], "url": page["url"], "controls": _controls(), "lines": lines}
 
 
-def _report(ref, page, before):
+def _report(what, page, before):
     """Print what changed since page and before, once it holds still: the look that would follow a click."""
     start, last = time.monotonic(), page
     while True:
         time.sleep(0.1)
         if dialog := _dialog():
-            print(f"click {ref}: the page opened a dialog: {dialog}; "
+            print(f"{what}: the page opened a dialog: {dialog}; "
                   'cdp("Page.handleJavaScriptDialog", accept=True or False) answers it')
             return
         waited = time.monotonic() - start
@@ -852,23 +873,21 @@ def _report(ref, page, before):
                 raise RuntimeError(f"{str(e).split(':')[0]}: the click was sent, then its tab was lost. "
                                    "Open another with new_tab().") from None
             if waited > 5:
-                print(f"click {ref}: the page is still loading")
+                print(f"{what}: the page is still loading")
                 return
             last = None  # between two pages
-    e = _load_refs()["refs"][ref.removeprefix("@")]
-    what = f'{e["role"]} {json.dumps(e["name"][:80], ensure_ascii=False)}'
     if now == before:
-        print(f"click {ref} {what}: nothing changed within {_CLICK_SETTLE:g} s")
+        print(f"{what}: nothing changed within {_CLICK_SETTLE:g} s")
         return
     if now["doc"] != before["doc"]:
-        print(f"click {ref} {what}: now at {now['url']}, {len(now['controls'])} controls")
+        print(f"{what}: now at {now['url']}, {len(now['controls'])} controls")
         return
     old, new = before["controls"], now["controls"]
     controls = [f"  {'~' if r in old else '+'} @{r} {d}" for r, d in new.items() if old.get(r) != d]
     named = " ".join(new.values())
     text = [f"  text: {t[:120]}" for t in now["lines"] if t not in before["lines"] and t[:80] not in named]
     gone = len(old.keys() - new.keys())
-    print(f"click {ref} {what}:" + (f" now at {now['url']}" if now["url"] != before["url"] else ""))
+    print(f"{what}:" + (f" now at {now['url']}" if now["url"] != before["url"] else ""))
     print("\n".join(controls[:12] + text[:5]
                     + ([f"  … {len(controls) - 12} more: snapshot()"] if len(controls) > 12 else [])
                     + ([f"  {gone} controls gone"] if gone else [])))
@@ -884,11 +903,13 @@ def click(ref, report=True):
     """
     node = _ref_node(ref)
     if not report:
-        return _press(ref, node)
+        _press(ref, node)
+        return
+    e = _load_refs()["refs"][ref.removeprefix("@")]
     page = _page_state()
     before = _look(page)
-    _press(ref, node)
-    _report(ref, page, before)
+    if not _press(ref, node):
+        _report(f'click {ref} {e["role"]} {json.dumps(e["name"][:80], ensure_ascii=False)}', page, before)
 
 
 _fill_input = _bh.fill_input
@@ -898,7 +919,8 @@ def fill_input(selector, text, clear_first=True, timeout=0.0):
     if not selector.startswith("@"):
         return _fill_input(selector, text, clear_first=clear_first, timeout=timeout)
     node = _ref_node(selector)
-    _press(selector, node)  # focuses it, with click()'s checks
+    if _press(selector, node):  # focuses it, with click()'s checks
+        raise RuntimeError(f"nothing was typed into {selector}: clicking it opened a dialog")
     _call_on(node, _SELECT_TEXT, clear_first)
     if clear_first:
         press_key("Backspace")

@@ -55,9 +55,10 @@ fi
 
 alive() { curl -sf -m 1 "$ENDPOINT" >/dev/null 2>&1; }
 
-# The agent Chrome's main process, answering or not; not a shell whose command
-# line mentions it, since restart kills this.
-chrome_pid() { pgrep -f -- "^/[^-]*/Contents/MacOS/[^-]* --user-data-dir=$DATA --profile-directory"; }
+# The agent Chrome's main process, answering or not: a program without options
+# before these, not a shell whose command line mentions them, since restart
+# kills this.
+chrome_pid() { pgrep -f -- "^/([^ ]| [^-])*/Contents/MacOS/([^ ]| [^-])* --user-data-dir=$DATA --profile-directory"; }
 
 # Have the running Chrome load the profile in directory $1, which starts its
 # extensions, without opening a window: nothing comes to the front. It is asked
@@ -81,7 +82,8 @@ try:
 except OSError as e:
     answer = str(e)
 if answer != "ACK":  # SHUTDOWN while it quits
-    sys.exit(f"open-browser-use: the agent Chrome did not load its profile \"{profile}\" ({answer or 'no answer'})")
+    sys.exit(f"open-browser-use: the agent Chrome did not load its profile \"{profile}\" ({answer or 'no answer'}).\n"
+             "  Try again in a minute. If it stays so, ask the user to agree to: open-browser-use restart")
 PY
 }
 

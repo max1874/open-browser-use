@@ -40,6 +40,12 @@ function colorFor(key) {
   return COLORS[h % COLORS.length];
 }
 
+// Every change of the two tables below reads the whole table and writes it back.
+// One at a time, or sessions that call at the same moment undo each other:
+// with four, three lost their group and a marked tab was closed (2026-12-25).
+let last = Promise.resolve();
+const inTurn = (change) => (last = last.then(change, change));
+
 // { [key]: { groupId?, title?, done? } } — the title is kept so a group
 // recreated after its last tab closed gets the session's name back; done says
 // the session called close_session() and has not opened a tab since.
@@ -47,11 +53,11 @@ async function sessions() {
   return (await chrome.storage.local.get("sessions")).sessions || {};
 }
 
-async function saveSession(key, patch) {
+const saveSession = (key, patch) => inTurn(async () => {
   const all = await sessions();
   all[key] = { ...all[key], ...patch };
   await chrome.storage.local.set({ sessions: all });
-}
+});
 
 async function liveGroup(groupId) {
   if (groupId === undefined) return null;
@@ -118,30 +124,39 @@ async function tabIdOf(targetId) {
   return target ? target.tabId : undefined;
 }
 
+// Reloading a stale worker clears storage.session, so agent_helpers.py leaves
+// the tab status in storage.local first. Nothing reads it before it is back:
+// another session's close_session() in between would close marked tabs.
+const restored = (async () => {
+  const { carried } = await chrome.storage.local.get("carried");
+  if (!carried) return;
+  await chrome.storage.session.set({ status: carried });
+  await chrome.storage.local.remove("carried");
+})();
+
 // Tab status is kept here, not in the page, so it survives navigation.
 // { [tabId]: "deliverable" | "handoff" }
 async function statuses() {
+  await restored;
   return (await chrome.storage.session.get("status")).status || {};
 }
 
-self.bhMarkTab = async (targetId, status) => {
-  const tabId = await tabIdOf(targetId);
-  if (tabId === undefined) return { error: "tab not found" };
+const setStatus = (tabId, status) => inTurn(async () => {
   const all = await statuses();
   if (status) all[tabId] = status;
   else delete all[tabId];
   await chrome.storage.session.set({ status: all });
+});
+
+self.bhMarkTab = async (targetId, status) => {
+  const tabId = await tabIdOf(targetId);
+  if (tabId === undefined) return { error: "tab not found" };
+  await setStatus(tabId, status);
   chrome.tabs.sendMessage(tabId, { type: "bh-status", status: status || null }).catch(() => {});
   return { tabId };
 };
 
-chrome.tabs.onRemoved.addListener(async (tabId) => {
-  const all = await statuses();
-  if (tabId in all) {
-    delete all[tabId];
-    await chrome.storage.session.set({ status: all });
-  }
-});
+chrome.tabs.onRemoved.addListener((tabId) => setStatus(tabId, null));
 
 self.bhNameSession = async (key, title) => {
   await saveSession(key, { title });
@@ -205,9 +220,11 @@ self.bhReapSession = async (key, all) => {
     kept = tabs.length - close.length;
   }
   if (!kept) {
-    const latest = await sessions();
-    delete latest[key];
-    await chrome.storage.local.set({ sessions: latest });
+    await inTurn(async () => {
+      const latest = await sessions();
+      delete latest[key];
+      await chrome.storage.local.set({ sessions: latest });
+    });
   }
   return { closed, kept };
 };

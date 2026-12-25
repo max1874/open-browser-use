@@ -294,6 +294,8 @@ every 0.1 s until the page holds still, and gives a page that does nothing 0.6 s
 comes later is for `wait_for()`. At most 12 controls and 5 lines are printed.
 Because it reads the page between two clicks, refs that are no longer on the
 page are kept, so one from before a re-render is still found by role and name.
+An element whose name changed gets a new ref: a script that clicks the ref of
+"Next" twice must not press the "Submit" the same button has turned into.
 Measured on Chrome 159, 2026-12-25: 0.35 s for a menu, 0.45 s for GitHub's Code
 menu among 187 controls, 1.0 s when nothing changes, 3.9 s on a Wikipedia
 article with 3,590 controls, where a snapshot alone takes 1.6 s. So while it
