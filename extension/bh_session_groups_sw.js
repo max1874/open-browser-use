@@ -1,6 +1,6 @@
 // Called by agent_helpers.py over CDP (Runtime.evaluate on this worker):
-//   bhProfile() / bhSetProfile(name, targetId)  which agent profile this is (docs/profiles.md);
-//                                         targetId is the tab of the window opened to find out
+//   bhProfileDir() / bhSetProfileDir(dir, targetId)  which Chrome profile this is (docs/profiles.md);
+//                                         targetId is the tab it was read in
 //   bhOpenTab()                           new_tab(): a background tab in this profile
 //   bhGroup(targetId, key, defaultTitle)  after every new_tab(): put the tab in its session's group
 //   bhNameSession(key, title)             name_session(): retitle the session's group
@@ -30,7 +30,7 @@ setInterval(() => chrome.runtime.getPlatformInfo(), 20e3);
 // worker script even though the manifest is new (seen 2026-10-10, Chrome 154).
 // Bump it with agent_helpers.py's _GROUPS_API whenever the extension's code
 // changes: the reload also brings a new content script, to pages loaded after it.
-self.bhApi = 13;
+self.bhApi = 14;
 
 const COLORS = ["blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
 
@@ -62,15 +62,14 @@ async function liveGroup(groupId) {
   }
 }
 
-// The profile name ("Work"), given by agent_helpers.py when it opened a window
-// of this profile to find its worker; Chrome tells an extension nothing about
-// its profile. That window's tab is the next one bhOpenTab() hands out.
-self.bhProfile = async () => (await chrome.storage.local.get("profile")).profile || null;
+// The profile's directory ("Profile 3"), which agent_helpers.py reads in a tab
+// of this profile, since Chrome tells an extension nothing about its profile.
+// That tab is the next one bhOpenTab() hands out.
+self.bhProfileDir = async () => (await chrome.storage.local.get("profileDir")).profileDir || null;
 let spare; // that tab's id; the worker keeps itself running (above), so it is not lost
-self.bhSetProfile = async (name, targetId) => {
-  await chrome.storage.local.set({ profile: name });
+self.bhSetProfileDir = async (dir, targetId) => {
+  await chrome.storage.local.set({ profileDir: dir });
   spare = await tabIdOf(targetId);
-  return { profile: name };
 };
 
 // A background tab in this profile: the spare one if it is still an empty

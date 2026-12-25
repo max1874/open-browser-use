@@ -37,8 +37,8 @@ tab-closed instead of acting on a blank page. agent_helpers.py records each call
 as the modification time of the daemon's log.
 
 With tabs closing by themselves, a profile's window would close with its last
-group, and the profile's next session would bring Chrome to the front to open
-it again. So each profile keeps one tab outside every group.
+group, and the profile with it. So each profile keeps one tab outside every
+group.
 """
 import glob, json, os, sys, time, urllib.request
 from pathlib import Path
@@ -201,9 +201,8 @@ def reap_groups():
 
                 try:
                     # Closing a profile's last tab closes its window and unloads the
-                    # profile, and opening it again brings Chrome to the front
-                    # (docs/profiles.md). What is closed below is in a group, so one
-                    # tab outside every group keeps the window.
+                    # profile (docs/profiles.md). What is closed below is in a group,
+                    # so one tab outside every group keeps the window.
                     ev("chrome.tabs.query({groupId: chrome.tabGroups.TAB_GROUP_ID_NONE})"
                        ".then((free) => free.length || chrome.tabs.create({active: false})).then(() => 0, () => 0)")
                     for key in ev("bhSessionKeys()") or []:

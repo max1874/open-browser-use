@@ -109,7 +109,8 @@ mark_tab("handoff")                     # the user has to act here: keep it open
 mark_tab("deliverable")                 # a result the user should look at: keep it open
 close_session()                         # close this session's tabs, except the marked ones
 print(snapshot())                       # the page's controls with refs: @e3 button "Sign in"
-click("@e3"); fill_input("@e5", "hi")   # refuse a hidden, covered or changed element instead of clicking
+click("@e3"); fill_input("@e5", "hi")   # refuse a hidden, covered or changed element; click prints what it changed
+wait_for("Saved", "Failed")             # until the page shows one of them; or js="…", or gone=True
 ```
 
 The `/open-browser-use` skill in [skills/open-browser-use/SKILL.md](skills/open-browser-use/SKILL.md)
@@ -124,8 +125,6 @@ tells agents when to call each of these.
 - **macOS only.** The launcher starts Chrome with `open -g` and no window, and
   the extension opens the first one unfocused, so Chrome never comes to the
   front ([design](docs/design.md#starting-without-taking-the-front)).
-- **Opening a second profile raises Chrome**, once per profile after each
-  Chrome start ([profiles](docs/profiles.md)).
 - **Codex's sandbox cannot launch Chrome.** It blocks LaunchServices, so `open`
   fails inside it. Start the agent Chrome once from a normal terminal
   (`open-browser-use start`); after that Codex connects normally.
