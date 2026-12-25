@@ -359,8 +359,7 @@ rather than acting on a blank page. The last call is the modification time of
 the daemon's log, which `agent_helpers.py` touches when it loads; the daemon
 writes there only when it starts or reattaches.
 
-Closing a profile's last tab closes its window and unloads the profile, and its
-next session can only open it again by bringing Chrome to the front
+Closing a profile's last tab closes its window and unloads the profile
 (docs/profiles.md). The reaper closes grouped tabs only, so before it does it
 makes sure the profile has one tab outside every group, an empty one if need be;
 that tab stays.

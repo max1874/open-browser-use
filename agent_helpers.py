@@ -434,15 +434,17 @@ _INPUT_GUARD = r"""(() => {
       e.preventDefault();
       g.links.push({url, referrer: /\bnoreferrer\b/i.test(rel) ? "" : location.href});
     };
+    // Left behind when the input opens a dialog; must not take the user's later clicks.
+    const over = () => performance.now() - g.at > 10000;
     g.click = (e) => {
-      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      if (over() || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       const a = e.composedPath().find((n) => n.localName === "a" || n.localName === "area");
       if (!a || !a.href || a.hasAttribute("download") || /\bopener\b/i.test(a.rel)) return;
       if (newContext(a.getAttribute("target") ?? baseTarget())) take(e, a.href, a.rel);
     };
     g.submit = (e) => {
       const f = e.target, s = e.submitter, rel = f.getAttribute("rel") || "";
-      if (e.defaultPrevented || /\bopener\b/i.test(rel)) return;
+      if (over() || e.defaultPrevented || /\bopener\b/i.test(rel)) return;
       if ((s?.getAttribute("formmethod") ?? f.method).toLowerCase() !== "get") return;
       if (!newContext(s?.getAttribute("formtarget") ?? f.getAttribute("target") ?? baseTarget())) return;
       const url = new URL(s?.hasAttribute("formaction") ? s.formAction : f.action);
@@ -452,6 +454,7 @@ _INPUT_GUARD = r"""(() => {
     addEventListener("click", g.click);
     addEventListener("submit", g.submit);
   }
+  window.__obuLinks.at = performance.now();
   return document.visibilityState;
 })()"""
 _INPUT_TAKE = """(() => {
@@ -638,9 +641,14 @@ def wait_for(*texts, js=None, gone=False, timeout=30.0):
             break
         time.sleep(0.2)
     what = js or " or ".join(json.dumps(t, ensure_ascii=False) for t in texts)
-    page = _page_js("({url: location.href, text: document.body?.innerText.trim().slice(-300) ?? ''})")
-    raise RuntimeError(f"wait_for: after {timeout:g} s {what} is {'still' if gone else 'not'} there{problem}. "
-                       f"The page is {page['url']} and its text ends with: {page['text']}")
+    try:
+        if dialog := _dialog():
+            raise RuntimeError(f"it has a dialog open: {dialog}")
+        page = _page_js("({url: location.href, text: document.body?.innerText.trim().slice(-300) ?? ''})")
+        page = f"The page is {page['url']} and its text ends with: {page['text']}"
+    except RuntimeError as e:
+        page = f"The page could not be read: {str(e)[:200]}"
+    raise RuntimeError(f"wait_for: after {timeout:g} s {what} is {'still' if gone else 'not'} there{problem}. {page}")
 
 
 for _f, _orig in ((click_at_xy, _click_at_xy), (scroll, _scroll), (capture_screenshot, _capture_screenshot), (js, _js)):
