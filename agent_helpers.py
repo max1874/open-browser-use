@@ -626,7 +626,12 @@ def wait_for(*texts, js=None, gone=False, timeout=30.0):
             raise RuntimeError(f"wait_for: the page has a dialog open: {dialog}")
         try:
             if js:
-                seen = _page_js(js)
+                try:
+                    seen = _page_js(js)
+                except RuntimeError as e:
+                    if "Object reference chain is too long" not in str(e):
+                        raise
+                    seen = True  # an object that cannot be returned, such as any element React made
                 # As JavaScript has it: an element, which arrives as {}, and [] are true, NaN is not.
                 met = isinstance(seen, (dict, list)) or bool(seen) and seen == seen
             else:
