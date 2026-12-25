@@ -80,10 +80,11 @@ function frame(i) {
   }).join("");
   const open = (t >= 1.5 && t < 3.75) || t >= 5.67, checked = t >= 3.75;
   const move = MOVES.findLast((m) => m[0] - 0.45 <= t);
+  const ARROW = "M0 0L33 92Q35 97 38 92L51 59Q53 53 59 51L92 38Q97 35 92 33Z";
   let pointer = "";
   if (move) {
     const k = Math.min(1, (t - move[0] + 0.45) / 0.45), e = 1 - (1 - k) ** 3, [x, y] = [0, 1].map((a) => move[1][a] + (move[2][a] - move[1][a]) * e);
-    pointer = `<svg style="left:${x}px;top:${y}px" width="22" height="26"><path d="M0 0V18L4.6 13.8L8 21.4L11.2 20L7.9 12.6H14Z" fill="#111" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
+    pointer = `<svg style="left:${x}px;top:${y}px" width="22" height="22" viewBox="0 0 100 100" stroke-linejoin="round"><path d="${ARROW}" fill="#fff" stroke="#fff" stroke-width="26"/><path d="${ARROW}" fill="#111" stroke="#111" stroke-width="8"/></svg>`;
   }
   $("page").innerHTML = `<div class="url">radix-ui.com/primitives/docs/components/dropdown-menu</div><h2>Dropdown Menu</h2><div class="card"></div><div class="button"></div>${
     open ? `<div class="menu"><div>New Tab</div><div>New Window</div><div class="off">New Private Window</div><div>More Tools</div><div class="ok">Show Bookmarks</div><div class="${checked ? "ok" : ""}">Show Full URLs</div></div>` : ""}${pointer}`;
