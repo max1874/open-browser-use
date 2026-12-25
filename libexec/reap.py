@@ -1,23 +1,22 @@
-"""open-browser-use reap — clean up after agent sessions that have ended: stop their
-browser-harness daemons and close their tab groups in the agent Chrome.
+"""open-browser-use reap — clean up after agent sessions that have ended: free
+their tabs and close their tab groups in the agent Chrome.
 Run in the background by bin/browser-harness (at most every 10 minutes); safe
 to run by hand.
 
-One daemon per session (BU_NAME = cc-<id>/cx-<id>, see bin/browser-harness),
-and nothing stops them when the session ends: 2026-10-12 there were 13, the
-oldest a day old, each holding a CDP connection and a background tab in the
-agent Chrome. Session end is read from the agents' own records, two signals
-for Claude Code so neither alone can stop a live session's daemon:
+Nothing says that a session (BH_OWNER = cc-<id>/cx-<id>, see
+bin/browser-harness) has ended. It is read from the agents' own records, two
+signals for Claude Code so neither alone can close a live session's tabs:
 
   cc-<id>  no running claude process has this session (~/.claude/sessions/
            <pid>.json) and its transcript is untouched for an hour
   cx-<id>  its Codex rollout is untouched for a day
-  other    (BU_NAME set by hand, "default") no browser-harness call for a day
+  other    (named by hand, "default") no browser-harness call for a day
 
-A daemon stopped by mistake costs little: the next browser-harness call in
-that session starts a new one. The daemon is first asked to release the
-session's tabs, which closes the unmarked ones it opened itself (its first,
-ungrouped tab among them), then stopped through browser-harness's own shutdown
+The daemon that serves every session is asked to release an ended one's tabs:
+other sessions may take them, and the unmarked ones the session opened itself
+(its first, ungrouped tab among them) close. That daemon stays. One with a
+session's name is from before v0.3.0 or drives a browser of its own (BU_CDP_URL,
+cloud), and is stopped through browser-harness's own shutdown
 (admin.restart_daemon), which also stops a cloud browser if it holds one.
 
 Tab groups: agents are asked to call close_session() when done, but only
@@ -32,16 +31,15 @@ A session that is left open never ends: 2026-11-26 a group last used 25 hours
 before was still there, its Claude Code session idle in a terminal. So a
 session that has not run browser-harness for two hours gets close_session()
 called for it (bhCloseSession): unmarked tabs close, marked ones and the
-session's name stay, and its daemon keeps running, so its next call raises
+session's name stay, and the daemon is told nothing, so its next call raises
 tab-closed instead of acting on a blank page. agent_helpers.py records each call
-as the modification time of the daemon's log.
+as the modification time of the session's log file.
 
 With tabs closing by themselves, a profile's window would close with its last
 group, and the profile with it. So each profile keeps one tab outside every
 group.
 """
-import glob, json, os, sys, time, urllib.request
-from pathlib import Path
+import glob, json, os, re, sys, time, urllib.request
 from browser_harness import _ipc as ipc
 from browser_harness.admin import _pid_number, restart_daemon
 
@@ -49,6 +47,7 @@ HOME = os.path.expanduser("~")
 HOUR, DAY = 3600, 86400
 END = {"cc": HOUR, "cx": DAY}  # idle time after which a session counts as ended
 UNUSED = 2 * HOUR  # without a browser-harness call, after which a running session's tabs are closed
+SHARED = re.compile(r"obu-\d+|default")  # daemons that serve every session: the agent Chrome's, by port, and the everyday Chrome's
 now = time.time()
 
 
@@ -92,14 +91,13 @@ def ended(name, grace=0):
     return age is not None and age > END.get(name.split("-")[0], DAY) + grace
 
 
-def release(name):
-    """Close the unmarked tabs the daemon opened itself (its first tab, which may
-    be outside the group). bin/browser-harness makes the session's name its owner."""
+def release(daemon, session):
+    """Have the daemon let go of the session's tabs and close the unmarked ones it opened."""
     try:
-        c, token = ipc.connect(name, timeout=2)
+        c, token = ipc.connect(daemon, timeout=2)
         try:
             c.settimeout(10)
-            ipc.request(c, token, {"meta": "release_tabs", "owner": name})
+            ipc.request(c, token, {"meta": "release_tabs", "owner": session})
         finally:
             c.close()
     except Exception:
@@ -115,19 +113,43 @@ def unused(name):
         return float("inf")
 
 
-me = os.environ.get("BU_NAME")
+def held(daemon):
+    """Each session's tabs, which the daemon writes down at every change."""
+    try:
+        return {session: o["tabs"] for session, o in json.loads(ipc.state_path(daemon).read_text()).items()}
+    except (OSError, ValueError):
+        return {}
 
-for pid_file in sorted(glob.glob(str(ipc._RUNTIME / "bu-*.pid"))):
-    name = os.path.basename(pid_file)[len("bu-"):-len(".pid")]
+
+me = os.environ.get("BH_OWNER")
+names = sorted(os.path.basename(f)[len("bu-"):-len(".pid")] for f in glob.glob(str(ipc._RUNTIME / "bu-*.pid")))
+
+
+def in_shared():
+    """The tabs held in daemons that serve every session, running or not."""
+    files = (f.name[len("bu-"):-len(".owners.json")] for f in ipc._RUNTIME.glob("bu-*.owners.json"))
+    return {t for name in files if SHARED.fullmatch(name) for tabs in held(name).values() for t in tabs}
+
+
+moved = in_shared()  # before any is released below
+
+for name in names:
+    if SHARED.fullmatch(name):
+        for session in held(name):
+            if session != me and ended(session):
+                release(name, session)
+        continue
     if name == me:
         continue
     # Upstream's own reader: ours took the file for a bare number, and once it
     # held JSON no daemon was ever stopped (found 2026-12-25).
-    pid = _pid_number(Path(pid_file))
+    pid = _pid_number(ipc.pid_path(name))
     if not ended(name) and (pid is None or alive(pid)):
         continue
     try:
-        release(name)
+        # Not tabs that went on to the shared daemon: this one knows neither their marks there nor who has them now.
+        if (moved | in_shared()).isdisjoint(t for tabs in held(name).values() for t in tabs):
+            release(name, name)
         restart_daemon(name)  # also clears the endpoint and pid file of a dead one
     except Exception as e:
         print(f"reap: {name}: {e}", file=sys.stderr)
@@ -137,14 +159,19 @@ for pid_file in sorted(glob.glob(str(ipc._RUNTIME / "bu-*.pid"))):
     ipc.state_path(name).unlink(missing_ok=True)
     print(f"reap: {name}: " + ("still running" if pid and alive(pid) else "stopped"))
 
-# Daemon logs: one per name ever used, never removed (170 on 2026-10-12), and
-# the element refs agent_helpers.py keeps beside them.
-for log in glob.glob(str(ipc._TMP / "bu-*.log")):
-    name = os.path.basename(log)[len("bu-"):-len(".log")]
-    if not os.path.exists(ipc._RUNTIME / f"bu-{name}.pid") and now - os.path.getmtime(log) > 7 * DAY:
-        os.unlink(log)
-        if os.path.exists(refs := log[:-len(".log")] + ".refs"):
-            os.unlink(refs)
+# Files named after a session or daemon that nothing removes: 870 on 2026-12-25,
+# from three weeks of one daemon per session.
+for f in {*ipc._TMP.glob("bu-*.*"), *ipc._RUNTIME.glob("bu-*.*")}:
+    name = f.name[len("bu-"):].split(".")[0]
+    if name == me or SHARED.fullmatch(name):  # may be starting now, holding its .spawnlock
+        continue
+    try:
+        # A cloud browser's marker keeps its name from falling back to the local Chrome.
+        if not ipc.pid_path(name).exists() and now - f.stat().st_mtime > 7 * DAY and \
+                not (f.suffix == ".remote" and "cloud" in f.read_text()):
+            f.unlink()
+    except FileNotFoundError:  # a daemon's temporary file
+        pass
 
 
 # --- tab groups of ended sessions ---------------------------------------------

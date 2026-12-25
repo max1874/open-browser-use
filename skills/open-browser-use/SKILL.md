@@ -23,12 +23,12 @@ or bot-protected pages, or when a direct fetch returns an empty shell.
   Your session gets the one mapped to your project folder; its tabs open in that
   profile's windows.
 - The `browser-harness` command already isolates you: it gives your session its
-  own daemon, tabs and profile. Do not set `BU_NAME`, `BU_CDP_URL` or
+  own tabs and profile. Do not set `BU_NAME`, `BU_CDP_URL` or
   `OBU_PROFILE`.
 - **Sub-agents** inherit your session id and would share your tab. When you
   delegate browser work, give each sub-agent its own name and tell it to prefix
   every call with it: `BU_NAME=sub-<task> browser-harness <<'PY'`.
-- Never quit Chrome or kill another session's daemon. To restart Chrome, run
+- Never quit Chrome or kill its daemon, which serves every session. To restart Chrome, run
   `open-browser-use restart`; it refuses while another session is attached,
   and then you ask the user. Browser-wide settings (sync, account, profile,
   extensions) count the same: ask first.
@@ -55,14 +55,16 @@ PY
   your reply; the mark is invisible.
 - When the browser work is done: `close_session()`. It closes your tabs except
   the marked ones. Skip it while waiting on the user in a handoff tab.
-- Tabs in another running session's group are locked: `switch_tab()`,
-  `js(target_id=)`, `close_tab()` and `mark_tab()` on them raise `tab_locked`.
+- Another running session's tabs are refused: `switch_tab()`,
+  `js(target_id=)`, `close_tab()` and `mark_tab()` on them raise `tab-taken`.
   Open your own with `new_tab()`; logins belong to the profile, not the tab. A
   tab is free once its session has called `close_session()` or ended, and
   switching to it makes it yours.
 - `tab-closed` means your tab was closed (by you, `close_session()`, the user, or
   because you made no browser call for two hours, which closes your unmarked
   tabs): `new_tab()` or `switch_tab()` to one of yours.
+- `daemon-restarted` means the connection to Chrome was replaced during that one
+  call, which may have reached the page: look before you repeat it.
 
 ## Helpers
 

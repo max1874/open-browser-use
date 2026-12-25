@@ -11,7 +11,7 @@ Code, Codex and their sub-agents:
 | Problem | What happens here |
 |---|---|
 | Agents drive the tab you are reading | One dedicated Chrome on its own profile and port; your everyday browser is never touched |
-| Two sessions fight over one tab | Each agent session gets its own daemon and its own tabs, derived from the session id, with no flag to remember; another running session's tabs are locked |
+| Two sessions fight over one tab | Each agent session gets its own tabs, derived from the session id, with no flag to remember; another session's tabs are refused |
 | Background clicks silently do nothing | Focus emulation turns a hidden tab's input back on, so clicks and key presses land without raising Chrome |
 | You cannot tell whose tabs are whose | Every session's tabs share one named, coloured tab group: `🔑 Sign up for Tiingo` |
 | You cannot see what the agent is doing | A glowing pointer glides to each click before it lands |
@@ -29,11 +29,11 @@ agent (Claude Code / Codex)
   │  browser-harness <<'PY' … PY
   ▼
 bin/browser-harness            wrapper with the upstream name, so every doc and example still works
-  ├─ BU_NAME = cc-<session> / cx-<thread>       one daemon + one set of tabs per session
+  ├─ BH_OWNER = cc-<session> / cx-<thread>      one set of tabs per session
   ├─ BU_CDP_URL = 127.0.0.1:9333                bin/open-browser-use starts the agent Chrome if needed
-  └─ every 10 min: open-browser-use reap        stop ended sessions' daemons, close their groups
+  └─ every 10 min: open-browser-use reap        free ended sessions' tabs, close their groups
   ▼
-browser-harness daemon ──CDP──► agent Chrome (own profile, own port)
+one browser-harness daemon for every session ──CDP──► agent Chrome (own profile, own port)
   │                                 └─ extension/  tab groups, pointer, tab marks
   ▼
 agent_helpers.py               loaded by browser-harness's own extension point:
@@ -130,6 +130,10 @@ tells agents when to call each of these.
   (`open-browser-use start`); after that Codex connects normally.
 - **Sub-agents share their parent's session id**, so they share its tabs. Give
   each browser sub-agent its own `BU_NAME`.
+- **One daemon serves every session**, so when it fails they all notice: a
+  killed one is replaced within a second and a hung one after 15, each session
+  on its own tab, and a call cut off in the middle says so
+  ([design](docs/design.md#one-daemon-for-every-session)).
 - **Pages can still open tabs in front through `window.open()` or a POST
   form.** A link or GET form the agent clicks or presses Enter on that would
   open a new tab opens in the background in the session's group instead

@@ -50,7 +50,7 @@ with one agent Chrome (one `--user-data-dir`, one CDP port) holding two profiles
 ## How it works
 
 **Which profile** (`bin/browser-harness`): the wrapper reads `profiles.json`
-and exports `OBU_PROFILE`, the same way it derives `BU_NAME`, so agents never
+and exports `OBU_PROFILE`, the same way it derives `BH_OWNER`, so agents never
 pass it. Sub-agents inherit it. The folder it looks up is the one the session
 was started in, read from the agent host's own record of the session (Claude
 Code: `~/.claude/sessions/$CLAUDE_PID.json`; Codex: the first line of the

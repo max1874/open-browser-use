@@ -24,7 +24,7 @@ agent's input when the page reads hidden (the daemon also re-attaches silently).
 
 Session tab groups
 ------------------
-new_tab() also puts the tab into a tab group per agent session (BU_NAME),
+new_tab() also puts the tab into a tab group per agent session (BH_OWNER),
 titled "Claude · <cwd basename>" (or Codex) until the agent calls
 name_session("🔑 Sign up for Tiingo") (emoji picked per task), the way Codex names its groups. CDP has no
 tab-group API, so this calls the session-groups extension's service worker
@@ -40,24 +40,131 @@ OBU_CURSOR=0 turns the cursor off. mark_tab() marks a tab as "deliverable" or
 "handoff"; close_session() closes the session's tabs when its browser work is
 done, keeping the marked ones.
 
-Tab lock and element refs
--------------------------
-A tab in another running session's group is refused (tab_locked) by every
-call that takes a tab. snapshot() lists the page's interactive elements with
+One daemon for every session
+---------------------------
+bin/browser-harness gives all sessions one daemon, which keeps each to its own
+tabs and refuses another's (tab-taken). So a daemon that hangs or restarts
+concerns them all: _hung(), restart_daemon() and _send() below.
+
+Element refs
+------------
+snapshot() lists the page's interactive elements with
 refs ("@e3") for click() and fill_input(), which re-find a re-rendered element
 by role and name and refuse rather than act on another one (docs/design.md).
 """
 
 import collections
+import contextlib
 import functools
 import json
 import os
+import signal
 import subprocess
 import time
 
 import browser_harness.helpers as _bh
-from browser_harness import _ipc
+from browser_harness import _ipc, admin as _admin
 
+
+# --- The shared daemon -----------------------------------------------------------
+
+_SHARED = _bh.NAME if _bh.NAME.startswith("obu-") else None  # named by bin/browser-harness; others are a session's own
+_KEY = _bh.OWNER  # this session, to the daemon and to the extension; set by bin/browser-harness
+_PID_FILE = _ipc.pid_path(_bh.NAME)
+_ensure_daemon, _restart_daemon, _daemon_send = _admin.ensure_daemon, _admin.restart_daemon, _bh._send
+
+# BU_NAME=<x> names a session here, but x may have a browser of its own.
+_asked = os.environ.get("OBU_ASKED_NAME")
+if _SHARED and _asked and (_own := _admin._ping(_asked).get("endpoint")) not in (None, _ipc.endpoint_label()):
+    raise RuntimeError(f"browser-mismatch: {_asked} has a daemon that drives {_own}, not the agent Chrome. Nothing was sent. "
+                       "Give the BU_CDP_URL or BU_CDP_WS it was started with again, or use another name.")
+
+
+def _hung(process):
+    """Whether this daemon should be up and answers nothing for 15 s.
+
+    Upstream takes it for one that is still starting and waits a minute for it,
+    on every call of every session (0.1.15, 2026-12-25)."""
+    if time.time() - _PID_FILE.stat().st_mtime < 60:  # it may be starting
+        return False
+    end = time.monotonic() + 15
+    while (left := end - time.monotonic()) > 0:
+        if _ipc.ping(_SHARED, timeout=left) or _admin._fingerprinted_pending_generation(_PID_FILE) != process:
+            return False
+        time.sleep(0.2)
+    return True
+
+
+def restart_daemon(name=None, require_clean=False):
+    """Stop the daemon; the next call starts another. Sessions keep their tabs, which it writes down at every change.
+
+    Killed, since one with requests under way took 15 s to stop when asked. And
+    not while another starts: upstream ends by removing the socket and pid file
+    of whichever daemon there is by then, and one just started by another
+    session ran on unreachable (2026-12-25).
+    """
+    if not _SHARED or name not in (None, _SHARED):
+        return _restart_daemon(name, require_clean)
+    with _admin._spawn_lock(_SHARED, timeout=30) as lock:
+        process = _admin._fingerprinted_pending_generation(_PID_FILE)
+        if lock.fd is None or not _daemon:
+            return
+        if process and process[0] == _daemon:  # else another session has replaced it
+            with contextlib.suppress(Exception):  # it may have just started, see ensure_daemon()
+                _ipc.ping(_SHARED) and _daemon_send({"meta": "name_session"})
+            with contextlib.suppress(ProcessLookupError):  # it was on its way out
+                os.kill(_daemon, signal.SIGKILL)
+        elif not process and _ipc.identify(_SHARED) == _daemon:  # Codex's sandbox allows neither ps nor signals
+            with contextlib.suppress(OSError):
+                _daemon_send({"meta": "shutdown"})
+            end = time.monotonic() + 20
+            while _PID_FILE.exists() and time.monotonic() < end:  # removed last
+                time.sleep(0.1)
+
+
+def ensure_daemon(wait=None, name=None, env=None):
+    """Upstream's, for every script as it starts.
+
+    A daemon that starts takes the sessions' tabs back from its file, but writes
+    the file before it has the last tab's mark (0.1.15): the next one would not
+    know of it. Naming a session makes it write again."""
+    global _daemon
+    _ensure_daemon(wait, name, env)
+    if _SHARED and name in (None, _SHARED):
+        found, _daemon = _daemon, _ipc.identify(_SHARED)
+        if _daemon != found:
+            _daemon_send({"meta": "name_session"})
+
+
+_admin.restart_daemon = restart_daemon  # ensure_daemon() calls it when Chrome does not answer
+_daemon = _ipc.identify(_bh.NAME)  # the pid of the one this script uses
+if _SHARED and not _daemon and (_silent := _admin._fingerprinted_pending_generation(_PID_FILE)):
+    _daemon = _silent[0]
+    if _hung(_silent):
+        restart_daemon()
+
+
+def _send(req, **kwargs):
+    """Upstream's request to the daemon, which may be replaced while a script runs."""
+    global _armed
+    try:
+        answer = _daemon_send(req, **kwargs)
+    except (FileNotFoundError, ConnectionRefusedError):  # it is gone and got nothing
+        if _bh.NAME != _SHARED:
+            raise
+        ensure_daemon()
+        _armed = False
+        answer = _daemon_send(req, **kwargs)
+    except (ConnectionResetError, BrokenPipeError):
+        answer = None
+    if not answer:  # it stopped before it answered; upstream returns {} then, as if all were well
+        _armed = False
+        raise RuntimeError(f"daemon-restarted: the connection to Chrome was replaced during {req.get('method') or req.get('meta')}, "
+                           "which may or may not have been done. Look at the page before you repeat it.")
+    return answer
+
+
+_bh._send = _send
 _orig_cdp = _bh.cdp
 _armed = False
 _TAB_LOST = ("tab-closed", "tab-released", "tab-crashed")
@@ -87,11 +194,10 @@ def _arm_focus_emulation():
 
 def cdp(method, session_id=None, **params):
     """Raw CDP, with focus emulation armed lazily on the first call to the current tab."""
-    if method in _TAB_CALLS:
-        _claim(params.get("targetId"))
     if not _armed and session_id is None and not method.startswith(("Target.", "Browser.")):
         _arm_focus_emulation()
-    return _orig_cdp(method, session_id=session_id, **params)
+    with _taking(params.get("targetId")) if method in _TAB_CALLS else contextlib.nullcontext():
+        return _orig_cdp(method, session_id=session_id, **params)
 
 
 def _rearm_after(fn):
@@ -123,14 +229,21 @@ _DATA = os.environ.get("OBU_CHROME_DATA") or os.path.expanduser("~/.local/share/
 _OBU = os.path.join(os.path.dirname(os.path.realpath(__file__)), "bin", "open-browser-use")
 
 
-def _session_key():
-    return os.environ.get("BU_NAME") or "default"
+@contextlib.contextmanager
+def _as(key):
+    """Talk to the daemon as session key."""
+    _bh.OWNER = key
+    try:
+        yield
+    finally:
+        _bh.OWNER = _KEY
 
 
-# The daemon log's modification time is when this session last ran
-# browser-harness: libexec/reap.py closes the tabs of one that has not for two
-# hours. The daemon itself writes there only when it starts or reattaches.
-_ipc.log_path(_session_key()).touch()
+# When this session last ran browser-harness, for libexec/reap.py: it closes the
+# tabs of one that has not for two hours, and stops a daemon of a session's own
+# after a day. Nothing is written in the session's file.
+_ipc.log_path(_KEY).touch()
+_ipc.log_path(_bh.NAME).touch()
 
 
 def _find_groups_workers():
@@ -219,18 +332,21 @@ def _dir_of(sw):
     if known := _eval_in(sw, "bhProfileDir()"):
         return known
     tid = _eval_in(sw, "bhOpenTab()")["targetId"]
-    sid = _orig_cdp("Target.attachToTarget", targetId=tid, flatten=True)["sessionId"]
-    try:
-        _orig_cdp("Page.navigate", session_id=sid, url="chrome://version/")
-        for _ in range(50):
-            time.sleep(0.1)
-            path = _orig_cdp("Runtime.evaluate", session_id=sid, returnByValue=True,
-                             expression="document.querySelector('#profile_path')?.textContent")["result"].get("value")
-            if path:
-                break
-        _orig_cdp("Page.navigate", session_id=sid, url="about:blank")
-    finally:
-        _orig_cdp("Target.detachFromTarget", sessionId=sid)
+    # Attaching to a tab takes it, and the next session to ask gets this one: not in our name.
+    with _as(f"{_KEY}-probe"):
+        sid = _orig_cdp("Target.attachToTarget", targetId=tid, flatten=True)["sessionId"]
+        try:
+            _orig_cdp("Page.navigate", session_id=sid, url="chrome://version/")
+            for _ in range(50):
+                time.sleep(0.1)
+                path = _orig_cdp("Runtime.evaluate", session_id=sid, returnByValue=True,
+                                 expression="document.querySelector('#profile_path')?.textContent")["result"].get("value")
+                if path:
+                    break
+            _orig_cdp("Page.navigate", session_id=sid, url="about:blank")
+        finally:
+            _orig_cdp("Target.detachFromTarget", sessionId=sid)
+            _bh._send({"meta": "release_tabs"})
     if not path:
         raise RuntimeError("chrome://version did not say which Chrome profile it is in")
     directory = os.path.basename(path)
@@ -287,10 +403,9 @@ def _call_groups_worker(fn, *args, wake=False, open_profile=False, sw=None):
 def _group_tab(target_id, sw=None):
     """Put the tab into this session's group via the extension."""
     try:
-        key = _session_key()
-        agent = {"cc": "Claude", "cx": "Codex"}.get(key.split("-")[0], key)
+        agent = {"cc": "Claude", "cx": "Codex"}.get(_KEY.split("-")[0], _KEY)
         default_title = f"{agent} · {os.path.basename(os.getcwd()) or '/'}"
-        _call_groups_worker("bhGroup", target_id, key, default_title, sw=sw)
+        _call_groups_worker("bhGroup", target_id, _KEY, default_title, sw=sw)
     except Exception:
         pass
 
@@ -303,7 +418,7 @@ def name_session(title):
     Returns False if the session-groups extension is not loaded.
     """
     try:
-        return _call_groups_worker("bhNameSession", _session_key(), str(title), wake=True, open_profile=True) is not None
+        return _call_groups_worker("bhNameSession", _KEY, str(title), wake=True, open_profile=True) is not None
     except Exception:
         return False
 
@@ -311,52 +426,53 @@ def name_session(title):
 # --- Tab lock ------------------------------------------------------------------
 
 # Every session's tabs are in one Chrome, and switch_tab(), js(target_id=),
-# activate_tab() and close_tab() take any target id, including another running
-# session's tab: the daemon keeps only its own owners apart, and every session
-# has a daemon of its own. These are the CDP calls a target id goes through;
-# switch_tab() and close_tab() ask the daemon instead and are wrapped below.
+# activate_tab() and close_tab() take any target id. The daemon refuses a tab
+# that another session holds; these are the CDP calls it checks.
 _TAB_CALLS = ("Target.attachToTarget", "Target.activateTarget", "Target.closeTarget")
 
 
-def _claim(target_id):
-    """Refuse another running session's tab; take over one that session has let go of.
+@contextlib.contextmanager
+def _taking(target_id):
+    """Around a call that takes a tab: what the daemon cannot know about tabs in groups.
 
-    A tab belongs to the session whose group holds it, and is let go of once
-    that session calls close_session() or its daemon is gone (it ended, the
-    reaper stopped it). Ungrouped tabs and other targets are anyone's.
+    A session that called close_session() keeps only the tabs it marked for the
+    user, and lets go of them when another wants one. A tab taken from a
+    session, that one or one that has ended, moves to this session's group.
     """
-    if not target_id:
-        return
     try:
-        info = _orig_cdp("Target.getTargetInfo", targetId=target_id)["targetInfo"]
-    except Exception:
-        raise RuntimeError(f"tab-closed: tab {target_id} does not exist. Nothing was sent.") from None
-    sw = info["type"] == "page" and next(
+        info = _orig_cdp("Target.getTargetInfo", targetId=target_id)["targetInfo"] if target_id else {}
+    except RuntimeError as e:
+        if "No target with given id" not in str(e):
+            raise
+        info = {}  # the call itself says so
+    sw = info.get("type") == "page" and next(
         (w for w in _find_groups_workers() if w["browserContextId"] == info["browserContextId"]), None)
     sw = sw and _current(sw)
     owner = (sw and _eval_in(sw, f"bhOwner({json.dumps(target_id)})")) or {}
-    key = owner.get("key")
-    if not key or key == _session_key():
-        return
-    if not owner["done"] and _ipc.ping(key):
-        raise RuntimeError(
-            f'tab_locked: tab {target_id} is in the tab group "{owner.get("title")}" of session {key}, '
-            "which is still running. Work in your own tabs (new_tab()); a tab is free once its session "
-            "calls close_session() or ends.")
-    _group_tab(target_id, sw)
+    key = owner.get("key", _KEY)
+    if key != _KEY and owner["done"]:
+        with _as(key):
+            held = [t for t in _bh._send({"meta": "tabs"})["tabs"] if t["owner"] == "you"]
+            if all(t["mark"] for t in held):  # else it is at work in another profile
+                _bh._send({"meta": "release_tabs"})
+    elif key != _KEY and _ipc.ping(key):  # a daemon of its own, from before v0.3.0, which the shared one does not know
+        raise RuntimeError(f"tab-taken: tab {target_id} is driven by session {key}. Nothing was sent.")
+    yield
+    if key != _KEY or owner.get("done"):
+        _group_tab(target_id, sw)
 
 
-def _locked(fn):
+def _takes_tab(fn):
     @functools.wraps(fn)
     def wrapper(target=None, *args, **kwargs):
-        _claim(_bh._target_id(target))
-        return fn(target, *args, **kwargs)
+        with _taking(_bh._target_id(target)):
+            return fn(target, *args, **kwargs)
 
     return wrapper
 
 
-switch_tab = _locked(switch_tab)
-close_tab = _locked(_bh.close_tab)
+switch_tab = _takes_tab(switch_tab)
+close_tab = _takes_tab(_bh.close_tab)
 _new_tab = globals()["new_tab"]
 
 
@@ -677,7 +793,7 @@ _REF_ROLES = {
     "switch", "slider", "spinbutton", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "treeitem",
 }
 _REF_STATES = ("disabled", "checked", "selected", "expanded")
-_REFS = _ipc.log_path(_session_key()).with_suffix(".refs")
+_REFS = _ipc.log_path(_KEY).with_suffix(".refs")
 
 # Before the input: the element's centre, scrolled into view, or why a click
 # there would not reach it. A listener then records whether the press did, for
@@ -968,7 +1084,10 @@ def mark_tab(status, target=_HERE):
     if status not in _STATUSES:
         raise ValueError('status must be "deliverable", "handoff" or None')
     target_id = _bh.current_tab()["targetId"] if target in (None, _HERE) else _bh._target_id(target)
-    _claim(target_id)
+    # First the daemon, which refuses a tab that is not this session's. It keeps the
+    # mark too: when the reaper has it release an ended session's tabs, it closes the
+    # unmarked ones that session opened, a result among them once (2026-10-16).
+    _bh._send({"meta": "mark_tab", "target_id": target_id, "mark": status})
     for wait in (1, 0):  # once more if the extension was just being reloaded
         try:
             r = _call_groups_worker("bhMarkTab", target_id, status, wake=True)
@@ -978,13 +1097,6 @@ def mark_tab(status, target=_HERE):
             break
         time.sleep(wait)
     ok = bool(r) and "error" not in r
-    # The reaper releases an ended session's tabs, which closes the unmarked ones
-    # its daemon opened itself, and new_tab() usually reuses the first of them
-    # for work: a result marked there vanished once already (2026-10-16).
-    try:
-        _bh._send({"meta": "mark_tab", "target_id": target_id, "mark": status})
-    except Exception:
-        pass
     if ok and status == "handoff":
         # Agents called activate_tab() themselves for exactly this in 14 of 95
         # sessions, against the rule that nothing takes the screen.
@@ -1000,7 +1112,7 @@ def close_session():
     if the session-groups extension is not loaded.
     """
     try:
-        r = _call_groups_worker("bhCloseSession", _session_key(), wake=True)
+        r = _call_groups_worker("bhCloseSession", _KEY, wake=True)
         return r if r and "error" not in r else None
     except Exception:
         return None
