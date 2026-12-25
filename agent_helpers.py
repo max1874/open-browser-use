@@ -175,14 +175,18 @@ def _current(sw):
     if api == _GROUPS_API:
         return sw
     # A reload clears storage.session, i.e. every session's tab status (tab
-    # ids survive it), so the new script finds them in storage.local; should the
-    # old one come back instead, they are put back from here.
-    status = _eval_in(sw, "chrome.storage.session.get('status').then(r => r.status || {})") or {}
+    # ids survive it), so the new script finds them in storage.local. A mark made
+    # after they were copied would be lost, so it is refused: mark_tab() retries.
     try:
-        _eval_in(sw, "void chrome.storage.session.get('status').then(r => chrome.storage.local.set("
-                     "{carried: r.status || {}})).then(() => chrome.runtime.reload())")
+        _eval_in(sw, """void (async () => {
+          self.bhMarkTab = async () => null;
+          await new Promise((done) => setTimeout(done, 100));  // for one under way
+          const { status } = await chrome.storage.session.get("status");
+          await chrome.storage.local.set({ carried: status || {} });
+          chrome.runtime.reload();
+        })()""")
     except Exception:
-        pass  # the reload tears down the session it was sent on
+        pass  # another session's reload took the worker away
     for _ in range(30):
         time.sleep(0.1)
         fresh = next((w for w in _find_groups_workers() if w["browserContextId"] == sw["browserContextId"]
@@ -190,9 +194,12 @@ def _current(sw):
         api = fresh and _eval_in(fresh, "self.bhApi")
         if api == _GROUPS_API:
             return fresh
-        if api and status:
-            _eval_in(fresh, f"chrome.storage.session.set({{status: {json.dumps(status)}}})")
-            status = None
+        if api:  # the old script came back, which does not know of them
+            _eval_in(fresh, """chrome.storage.local.get("carried").then(async ({ carried }) => {
+              if (!carried) return;
+              await chrome.storage.session.set({ status: carried });
+              await chrome.storage.local.remove("carried");
+            })""")
     return None
 
 
@@ -601,12 +608,6 @@ def js(expression, target_id=None):
 
 
 _page_js = js
-# Whether JavaScript takes a value for true, and the value if it can be returned: an element cannot.
-_TRUTHY = """(async () => {
-  const v = await (%s
-  );
-  return [!!v, v && typeof v === "object" && !Array.isArray(v) && Object.getPrototypeOf(v) !== Object.prototype ? true : v];
-})()"""
 
 
 def wait_for(*texts, js=None, gone=False, timeout=30.0):
@@ -625,13 +626,15 @@ def wait_for(*texts, js=None, gone=False, timeout=30.0):
             raise RuntimeError(f"wait_for: the page has a dialog open: {dialog}")
         try:
             if js:
-                met, seen = _page_js(_TRUTHY % js.strip().rstrip(";"))
+                seen = _page_js(js)
+                # As JavaScript has it: an element, which arrives as {}, and [] are true, NaN is not.
+                met = isinstance(seen, (dict, list)) or bool(seen) and seen == seen
             else:
                 shown = _page_js("document.body.innerText")
                 seen = next((t for t in texts if t in shown or t.upper() in shown), None)
                 met = bool(seen)
             if met != gone:
-                return seen or True
+                return True if gone else seen
             problem = ""
         except RuntimeError as e:
             if str(e).startswith(_TAB_LOST) or "SyntaxError" in str(e):
@@ -961,11 +964,15 @@ def mark_tab(status, target=_HERE):
         raise ValueError('status must be "deliverable", "handoff" or None')
     target_id = _bh.current_tab()["targetId"] if target in (None, _HERE) else _bh._target_id(target)
     _claim(target_id)
-    try:
-        r = _call_groups_worker("bhMarkTab", target_id, status, wake=True)
-        ok = bool(r) and "error" not in r
-    except Exception:
-        ok = False
+    for wait in (1, 0):  # once more if the extension was just being reloaded
+        try:
+            r = _call_groups_worker("bhMarkTab", target_id, status, wake=True)
+        except Exception:
+            r = None
+        if r:
+            break
+        time.sleep(wait)
+    ok = bool(r) and "error" not in r
     # The reaper releases an ended session's tabs, which closes the unmarked ones
     # its daemon opened itself, and new_tab() usually reuses the first of them
     # for work: a result marked there vanished once already (2026-10-16).
