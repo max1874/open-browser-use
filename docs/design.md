@@ -262,12 +262,12 @@ A ref keeps naming one element:
 - Before the press, the element is scrolled into view and its centre is hit
   tested: hidden, zero-sized, disabled, outside the viewport or covered by
   another element (its label counts as the element) is an error and nothing is
-  clicked. A one-shot `pointerdown` listener then confirms the press reached the
-  element; one that landed elsewhere (a dialog that opened in between), or that
-  the page never saw, is an error too. It listened for `mousedown` until
-  2026-12-25: a page that cancels `pointerdown`, as most menu buttons do, gets
-  no `mousedown`, so 25 clicks in December were reported as misses, most of them
-  on menus and drop-downs.
+  clicked. A listener for `pointerdown` and `mousedown`, whichever comes first,
+  then confirms the press reached the element; one that landed elsewhere (a
+  dialog that opened in between), or that the page never saw, is an error too.
+  It listened for `mousedown` alone until 2026-12-25: a page that cancels
+  `pointerdown`, as most menu buttons do, gets no `mousedown`, so 25 clicks in
+  December were reported as misses, most of them on menus and drop-downs.
 
 Measured on Chrome 157, 2026-11-19, on TodoMVC's React example in a background
 tab: typing three items by ref, toggling one by ref, routing to `#/active` and
