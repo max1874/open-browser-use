@@ -560,7 +560,9 @@ _REFS = _ipc.log_path(_session_key()).with_suffix(".refs")
 
 # Before the input: the element's centre, scrolled into view, or why a click
 # there would not reach it. A one-shot listener then records whether the press
-# did, for _PRESS_TAKE to read after it.
+# did, for _PRESS_TAKE to read after it: on pointerdown, since a page that
+# cancels it (most menu buttons do) gets no mousedown, and the click that opened
+# the menu was reported as a miss (25 times in December 2026).
 _PRESS_POINT = r"""function () {
   if (!this.isConnected) return {error: "is no longer on the page"};
   let r = this.getBoundingClientRect();
@@ -580,14 +582,14 @@ _PRESS_POINT = r"""function () {
     const what = hit ? hit.localName + (hit.id ? "#" + hit.id : "") + [...hit.classList].slice(0, 2).map((c) => "." + c).join("") : "nothing";
     return {error: `is covered by <${what}> at its centre`};
   }
-  const p = window.__obuPress = {hit: false, on: (e) => { p.hit = e.composedPath().some((n) => mine.includes(n)); }};
-  addEventListener("mousedown", p.on, {capture: true, once: true});
+  const p = window.__obuPress = {hit: "none", on: (e) => { p.hit = e.composedPath().some((n) => mine.includes(n)); }};
+  addEventListener("pointerdown", p.on, {capture: true, once: true});
   return {x, y};
 }"""
 _PRESS_TAKE = """(() => {
   const p = window.__obuPress;
   if (!p) return null;
-  removeEventListener("mousedown", p.on, {capture: true});
+  removeEventListener("pointerdown", p.on, {capture: true});
   delete window.__obuPress;
   return p.hit;
 })()"""
@@ -711,6 +713,9 @@ def _click_ref(ref):
         landed = None  # the click navigated away
     if landed is False:
         raise RuntimeError(f"the click at ({at['x']:.0f}, {at['y']:.0f}) landed on another element, not {ref}")
+    if landed == "none":
+        raise RuntimeError(f"the click at ({at['x']:.0f}, {at['y']:.0f}) was sent, but the page saw no press: "
+                           f"look at the page before clicking {ref} again")
     return node
 
 

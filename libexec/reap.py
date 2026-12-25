@@ -42,8 +42,9 @@ group, and the profile's next session would bring Chrome to the front to open
 it again. So each profile keeps one tab outside every group.
 """
 import glob, json, os, sys, time, urllib.request
+from pathlib import Path
 from browser_harness import _ipc as ipc
-from browser_harness.admin import restart_daemon
+from browser_harness.admin import _pending_pid_record, restart_daemon
 
 HOME = os.path.expanduser("~")
 HOUR, DAY = 3600, 86400
@@ -119,6 +120,13 @@ def unused(name):
         return 0
 
 
+def running(name):
+    """Whether the session's daemon runs, by upstream's own reader of its pid file:
+    ours took the file for a bare number, and once it held JSON no daemon was
+    ever stopped (found 2026-12-25)."""
+    return bool(_pending_pid_record(Path(ipc._RUNTIME) / f"bu-{name}.pid")) or ipc.ping(name, timeout=1)
+
+
 me = os.environ.get("BU_NAME")
 
 for pid_file in sorted(glob.glob(str(ipc._RUNTIME / "bu-*.pid"))):
@@ -126,11 +134,10 @@ for pid_file in sorted(glob.glob(str(ipc._RUNTIME / "bu-*.pid"))):
     if name == me:
         continue
     try:
-        pid = int(open(pid_file).read().strip())
         started = os.path.getmtime(pid_file)
-    except (ValueError, OSError):
+    except OSError:
         continue
-    if alive(pid) and not ended(name, started):
+    if not ended(name, started) and running(name):
         continue
     try:
         release(name)
@@ -141,7 +148,7 @@ for pid_file in sorted(glob.glob(str(ipc._RUNTIME / "bu-*.pid"))):
     # The daemon keeps its tabs in this file and takes them back when it starts
     # again; they are free now, and another session may take them.
     ipc.state_path(name).unlink(missing_ok=True)
-    print(f"reap: {name}: " + ("still running" if alive(pid) else "stopped"))
+    print(f"reap: {name}: " + ("still running" if running(name) else "stopped"))
 
 # Daemon logs: one per name ever used, never removed (170 on 2026-10-12), and
 # the element refs agent_helpers.py keeps beside them.
