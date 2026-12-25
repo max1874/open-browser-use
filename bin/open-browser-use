@@ -208,14 +208,15 @@ if [ "${1:-}" = "restart" ]; then
   if [ "${2:-}" != "--force" ]; then
     # Upstream's own reader of its pid files: this one took them for a bare
     # number, and once they held JSON it saw no session at all and restarted
-    # under three others (2026-12-11). Not knowing counts as a session.
+    # under three others (2026-12-11). It says no when `ps` is slow, so the
+    # daemon is asked too. Not knowing counts as a session.
     others=$("$BH_PY" -I - "$self" <<'PY'
 import sys
 from browser_harness import _ipc
 from browser_harness.admin import _pending_pid_record
 
-names = [p.name[len("bu-"):-len(".pid")] for p in sorted(_ipc._RUNTIME.glob("bu-*.pid")) if _pending_pid_record(p)]
-print(*(n for n in names if n != sys.argv[1]))
+files = {p.name[len("bu-"):-len(".pid")]: p for p in sorted(_ipc._RUNTIME.glob("bu-*.pid"))}
+print(*(n for n, p in files.items() if n != sys.argv[1] and (_pending_pid_record(p) or _ipc.ping(n, timeout=1))))
 PY
     ) || others="(could not be read)"
     if [ -n "$others" ]; then

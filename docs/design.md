@@ -312,7 +312,7 @@ session has ended when its agent's own records say so:
 |---|---|
 | `cc-<id>` | no running `claude` process holds the session (`~/.claude/sessions/<pid>.json`) **and** its transcript is an hour old |
 | `cx-<id>` | its Codex rollout file is a day old |
-| anything else | the daemon started a day ago, or no daemon is left |
+| anything else | it has made no browser-harness call for a day |
 
 Claude Code needs both signals so neither alone can stop a live session. For an
 ended session, unmarked tabs close at once and marked ones a day later. A
@@ -362,7 +362,8 @@ so it could do the same. A script cannot ask whether a shutdown is under way,
 but Chrome saves its files as it quits, so for two minutes after they were last
 written the wrapper refuses to start it (`start --for-agent`); a plain
 `open-browser-use start` goes ahead. After a crash agents wait as well, since the
-files look the same.
+files look the same. A shutdown that another app holds up for longer than two
+minutes is not covered.
 
 ## Upstream settings
 
