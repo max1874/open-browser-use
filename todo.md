@@ -5,20 +5,7 @@ meant to move and what each item is blocked on. Nothing here is scheduled.
 
 ## Still missing since going public (2026-11-09)
 
-**README screenshots.** `install.sh` on a clean account of a second Mac
-(Chrome 156, 2026-11-04) gave grouped tabs, a drawn pointer and trusted
-background clicks, read from the extension and the page. The tab groups as the
-user sees them were not captured: `screencapture` over ssh has no display.
-Done when a screenshot of each is in the README.
-
-**A demo.** open-computer-use leads with a recording; this needs one too:
-two agent sessions working in their own named groups while the user keeps
-typing in another app.
-
-**An extension icon.** The manifest has none, so Chrome shows its default
-puzzle piece. The previous icon was not ours to publish.
-
-**A Chrome Web Store listing, last.** Releases carry the extension as a zip
+**A Chrome Web Store listing.** Releases carry the extension as a zip
 (`scripts/release.sh`). The store gives one-click install but reviews every
 change, and the publisher account showed "2 published, limit 2" on 2026-11-02;
 check that limit first.
