@@ -68,26 +68,31 @@ from browser_harness import _ipc, admin as _admin
 
 # --- The shared daemon -----------------------------------------------------------
 
-_SHARED = _bh.NAME.startswith("obu-")  # named by bin/browser-harness; others are a session's own
-_restart_daemon = _admin.restart_daemon
+_SHARED = _bh.NAME if _bh.NAME.startswith("obu-") else None  # named by bin/browser-harness; others are a session's own
+_KEY = _bh.OWNER  # this session, to the daemon and to the extension; set by bin/browser-harness
+_PID_FILE = _ipc.pid_path(_bh.NAME)
+_ensure_daemon, _restart_daemon, _daemon_send = _admin.ensure_daemon, _admin.restart_daemon, _bh._send
 
-
-def _daemon_process():
-    """(pid, start time) of the daemon in the pid file; None unless it is running."""
-    return _admin._fingerprinted_pending_generation(_ipc.pid_path(_bh.NAME))
+# BU_NAME=<x> is this session's name here, but x may have a browser of its own.
+if _SHARED and (_own := _admin._ping(_KEY).get("endpoint")) not in (None, _ipc.endpoint_label()):
+    raise RuntimeError(f"browser-mismatch: {_KEY} has a daemon that drives {_own}, not the agent Chrome. Nothing was sent. "
+                       "Give the BU_CDP_URL or BU_CDP_WS it was started with again, or use another name.")
 
 
 def _hung():
-    """The pid of a daemon that holds its socket but answers nothing for 15 s, or None.
+    """The pid of a daemon that should be up but has answered nothing for 15 s, or None.
 
     Upstream takes it for one that is still starting and waits a minute for it,
     on every call of every session (0.1.15, 2026-12-25)."""
-    process = _daemon_process()
-    try:
-        _ipc.connect(_bh.NAME)[0].close()
-    except OSError:  # none is running, or it is starting
+    process = _admin._fingerprinted_pending_generation(_PID_FILE)
+    if not process or time.time() - _PID_FILE.stat().st_mtime < 60:  # none, or it may be starting
         return None
-    return process[0] if process and not _ipc.ping(_bh.NAME, timeout=15) else None
+    end = time.monotonic() + 15
+    while (left := end - time.monotonic()) > 0:
+        if _ipc.ping(_SHARED, timeout=left) or _admin._fingerprinted_pending_generation(_PID_FILE) != process:
+            return None
+        time.sleep(0.2)
+    return process[0]
 
 
 def restart_daemon(name=None, require_clean=False):
@@ -98,19 +103,32 @@ def restart_daemon(name=None, require_clean=False):
     of whichever daemon there is by then, and one just started by another
     session ran on unreachable (2026-12-25).
     """
-    if not _SHARED or name not in (None, _bh.NAME):
+    if not _SHARED or name not in (None, _SHARED):
         return _restart_daemon(name, require_clean)
-    with _admin._spawn_lock(timeout=30):
-        process = _daemon_process()
-        if process and _daemon in (None, process[0]):  # else another session has replaced it
-            os.kill(process[0], signal.SIGKILL)
+    with _admin._spawn_lock(_SHARED, timeout=30) as lock:
+        process = _admin._fingerprinted_pending_generation(_PID_FILE)
+        if lock.fd is not None and process and process[0] == _daemon:  # else another session has replaced it
+            os.kill(_daemon, signal.SIGKILL)
+
+
+def ensure_daemon(wait=None, name=None, env=None):
+    """Upstream's, for every script as it starts.
+
+    A daemon that starts takes the sessions' tabs back from its file, but writes
+    the file before it has the last tab's mark (0.1.15): the next one would not
+    know of it. Naming a session makes it write again."""
+    global _daemon
+    _ensure_daemon(wait, name, env)
+    if _SHARED and name in (None, _SHARED):
+        found, _daemon = _daemon, _ipc.identify(_SHARED)
+        if _daemon != found:
+            _daemon_send({"meta": "name_session"})
 
 
 _admin.restart_daemon = restart_daemon  # ensure_daemon() calls it when Chrome does not answer
-_daemon = _ipc.identify(_bh.NAME)  # the pid this script found; None when it does not answer
+_daemon = _ipc.identify(_bh.NAME)  # the pid of the one this script uses
 if _SHARED and not _daemon and (_daemon := _hung()):
     restart_daemon()
-_daemon_send = _bh._send
 
 
 def _send(req, **kwargs):
@@ -118,7 +136,9 @@ def _send(req, **kwargs):
     try:
         answer = _daemon_send(req, **kwargs)
     except (FileNotFoundError, ConnectionRefusedError):  # it is gone and got nothing
-        _admin.ensure_daemon()
+        if _bh.NAME != _SHARED:
+            raise
+        ensure_daemon()
         answer = _daemon_send(req, **kwargs)
     except (ConnectionResetError, BrokenPipeError):
         answer = None
@@ -193,9 +213,6 @@ _DATA = os.environ.get("OBU_CHROME_DATA") or os.path.expanduser("~/.local/share/
 _OBU = os.path.join(os.path.dirname(os.path.realpath(__file__)), "bin", "open-browser-use")
 
 
-_KEY = _bh.OWNER  # this session, to the daemon and to the extension; set by bin/browser-harness
-
-
 @contextlib.contextmanager
 def _as(key):
     """Talk to the daemon as session key."""
@@ -207,8 +224,10 @@ def _as(key):
 
 
 # When this session last ran browser-harness, for libexec/reap.py: it closes the
-# tabs of one that has not for two hours. Nothing is written in the file.
+# tabs of one that has not for two hours, and stops a daemon of a session's own
+# after a day. Nothing is written in the session's file.
 _ipc.log_path(_KEY).touch()
+_ipc.log_path(_bh.NAME).touch()
 
 
 def _find_groups_workers():
@@ -403,19 +422,26 @@ def _taking(target_id):
     user, and lets go of them when another wants one. A tab taken from a
     session, that one or one that has ended, moves to this session's group.
     """
-    sw, owner = None, {}
-    with contextlib.suppress(Exception):  # no such tab: the call itself says so
-        info = _orig_cdp("Target.getTargetInfo", targetId=target_id)["targetInfo"]
-        sw = info["type"] == "page" and next(
-            (w for w in _find_groups_workers() if w["browserContextId"] == info["browserContextId"]), None)
-        sw = sw and _current(sw)
-        owner = (sw and _eval_in(sw, f"bhOwner({json.dumps(target_id)})")) or {}
-    others = owner.get("key") not in (None, _KEY)
-    if others and owner["done"]:
-        with _as(owner["key"]):  # closes unmarked tabs that session opened itself, if any are left
-            _bh._send({"meta": "release_tabs"})
+    try:
+        info = _orig_cdp("Target.getTargetInfo", targetId=target_id)["targetInfo"] if target_id else {}
+    except RuntimeError as e:
+        if "No target with given id" not in str(e):
+            raise
+        info = {}  # the call itself says so
+    sw = info.get("type") == "page" and next(
+        (w for w in _find_groups_workers() if w["browserContextId"] == info["browserContextId"]), None)
+    sw = sw and _current(sw)
+    owner = (sw and _eval_in(sw, f"bhOwner({json.dumps(target_id)})")) or {}
+    key = owner.get("key", _KEY)
+    if key != _KEY and owner["done"]:
+        with _as(key):
+            held = [t for t in _bh._send({"meta": "tabs"})["tabs"] if t["owner"] == "you"]
+            if all(t["mark"] or _blank(t["url"]) for t in held):  # else it is at work in another profile
+                _bh._send({"meta": "release_tabs"})
+    elif key != _KEY and _ipc.ping(key):  # a daemon of its own, from before v0.3.0, which the shared one does not know
+        raise RuntimeError(f"tab-taken: tab {target_id} is driven by session {key}. Nothing was sent.")
     yield
-    if others:
+    if key != _KEY or owner.get("done"):
         _group_tab(target_id, sw)
 
 

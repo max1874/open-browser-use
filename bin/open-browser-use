@@ -291,6 +291,11 @@ PY
   fi
 fi
 
+# A Chrome under heavy load answers late (2026-12-25: 22 calls were told it was
+# closing while it took screenshots for six sessions).
+i=0
+while ! alive && chrome_pid >/dev/null && [ "$i" -lt 10 ]; do sleep 0.5; i=$((i + 1)); done
+
 # The user may have closed every window; Chrome keeps running without one.
 # A profile's worker ends with its last window, so without one it is loaded again.
 if alive; then

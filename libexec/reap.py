@@ -39,7 +39,7 @@ With tabs closing by themselves, a profile's window would close with its last
 group, and the profile with it. So each profile keeps one tab outside every
 group.
 """
-import glob, json, os, sys, time, urllib.request
+import glob, json, os, re, sys, time, urllib.request
 from pathlib import Path
 from browser_harness import _ipc as ipc
 from browser_harness.admin import _pid_number, restart_daemon
@@ -48,7 +48,7 @@ HOME = os.path.expanduser("~")
 HOUR, DAY = 3600, 86400
 END = {"cc": HOUR, "cx": DAY}  # idle time after which a session counts as ended
 UNUSED = 2 * HOUR  # without a browser-harness call, after which a running session's tabs are closed
-SHARED = (f"obu-{os.environ.get('OBU_PORT', '9333')}", "default")  # agent Chrome's daemon, everyday Chrome's
+SHARED = re.compile(r"obu-\d+|default")  # daemons that serve every session: the agent Chrome's, by port, and the everyday Chrome's
 now = time.time()
 
 
@@ -124,14 +124,14 @@ def owners(daemon):
 
 me = os.environ.get("BH_OWNER")
 
-for daemon in SHARED:
-    for session in owners(daemon):
-        if session != me and ended(session):
-            release(daemon, session)
-
 for pid_file in sorted(glob.glob(str(ipc._RUNTIME / "bu-*.pid"))):
     name = os.path.basename(pid_file)[len("bu-"):-len(".pid")]
-    if name == me or name in SHARED:
+    if SHARED.fullmatch(name):
+        for session in owners(name):
+            if session != me and ended(session):
+                release(name, session)
+        continue
+    if name == me:
         continue
     # Upstream's own reader: ours took the file for a bare number, and once it
     # held JSON no daemon was ever stopped (found 2026-12-25).
@@ -154,7 +154,9 @@ for pid_file in sorted(glob.glob(str(ipc._RUNTIME / "bu-*.pid"))):
 for f in {*ipc._TMP.glob("bu-*.*"), *ipc._RUNTIME.glob("bu-*.*")}:
     name = f.name[len("bu-"):].split(".")[0]
     try:
-        if not ipc.pid_path(name).exists() and now - f.stat().st_mtime > 7 * DAY:
+        # A cloud browser's marker keeps its name from falling back to the local Chrome.
+        if not ipc.pid_path(name).exists() and now - f.stat().st_mtime > 7 * DAY and \
+                not (f.suffix == ".remote" and "cloud" in f.read_text()):
             f.unlink()
     except FileNotFoundError:  # a daemon's temporary file
         pass

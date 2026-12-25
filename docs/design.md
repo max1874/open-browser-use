@@ -86,9 +86,13 @@ What one daemon for all adds is that its failures reach everyone:
   connection is refused, which means nothing was sent. When it broke off before
   the answer, upstream returned an empty result, as if all were well; that is
   now the error `daemon-restarted`.
-- **It hangs.** Upstream takes a daemon that holds its socket and answers nothing
-  for one still starting, and every call waited a minute and failed. After 15 s
-  the helpers kill it.
+- **It hangs.** Upstream takes a daemon that runs and answers nothing for one
+  still starting, and every call waited a minute and failed. The helpers give it
+  a minute from its start, and after that kill it when it is silent for 15 s.
+- **It is replaced again and again.** A daemon that starts writes the file before
+  it has the last tab's mark, so the one after it did not know that mark, and the
+  reaper could have closed a tab kept for the user. The script that starts a
+  daemon has it write the file once more.
 - **Two sessions restart it at once** (`--reload`, or both find that Chrome does not
   answer). Upstream's restart ends by removing the socket and pid file of
   whichever daemon there is by then; one just started by the other session ran
@@ -229,13 +233,16 @@ Every session's tabs live in one Chrome, and `switch_tab()`, `js(target_id=)`,
 refuses one that another session holds with `tab-taken`. A session holds the
 tabs it opened or switched to, and those they opened; the user's own are open to
 anyone. Until v0.3.0 the lock was ours, by tab group, as the daemons did not know
-of each other.
+of each other. Tab groups still count for a session with a daemon of its own,
+from before v0.3.0 or for the same Chrome through `BU_CDP_URL`: the shared daemon
+does not know its tabs, so the helpers refuse them while that daemon runs.
 
 A tab changes hands one way: its session lets go of it. The reaper has the
 daemon release an ended session's tabs. A session that called `close_session()`
 keeps those it marked for the user until another one wants them: the daemon
 does not know that it is done, the extension does (`bhOwner`), so the helpers
-then have the daemon release them first. Either way the tab moves to the group of
+then have the daemon release them first, unless that session has unmarked tabs
+too: then it is at work again, in another profile. Either way the tab moves to the group of
 the session that takes it, so its `close_session()` and the reaper treat it as
 that session's. There is no way to take a tab from a running session and no
 override: an agent would reach for it at the first refusal, and a second session

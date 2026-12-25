@@ -27,12 +27,17 @@ export BH_OWNER
 # extension shows which tab an agent drives. And nothing goes to Browser Use:
 # report_issue() and `feedback` send even with telemetry off, unless offline.
 export BH_TAB_MARKER=0 BROWSER_USE_OFFLINE=1
+# How long a session may go without a call before others can take its tabs:
+# upstream's half an hour is too short for one that waits for the user to log
+# in. libexec/reap.py frees the tabs of a session that ended.
+export BH_OWNER_IDLE="${BH_OWNER_IDLE:-86400}"
 
 # --- 2. agent-dedicated Chrome --------------------------------------------
 # Skipped for subcommands that never touch a browser, and when the caller has
 # already pinned another one: an endpoint (BU_CDP_URL / BU_CDP_WS) or a cloud
 # browser, by its id or by the name start_remote_daemon() gave its daemon.
-_RUNTIME="${BH_RUNTIME_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/browser-harness/runtime}"
+_RUNTIME="${BH_HOME:-${BROWSER_HARNESS_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/browser-harness}}/runtime"
+_RUNTIME="${BH_RUNTIME_DIR:-${BH_TMP_DIR:-$_RUNTIME}}"
 _pinned="${BU_CDP_URL:-}${BU_CDP_WS:-}${BU_BROWSER_ID:-}"
 [ -n "${BU_NAME:-}" ] && grep -qs '"cloud"' "$_RUNTIME/bu-$BU_NAME.remote" && _pinned=cloud
 case "${1:-}" in
@@ -94,10 +99,6 @@ PY
   _started=$?
   if [ "$_started" -eq 0 ]; then
     export BU_CDP_URL="$AGENT_CDP_URL" BU_NAME="obu-${OBU_PORT:-9333}"
-    # How long a session may go without a call before others can take its tabs:
-    # upstream's half an hour is too short for one that waits for the user to log
-    # in. libexec/reap.py frees the tabs of a session that ended.
-    export BH_OWNER_IDLE="${BH_OWNER_IDLE:-86400}"
   else
     [ "$_started" -eq 3 ] || echo "browser-harness: agent Chrome unavailable; set OBU_USE_DEFAULT_CHROME=1 to fall back to the everyday Chrome." >&2
     exit 1
