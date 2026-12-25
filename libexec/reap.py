@@ -12,8 +12,7 @@ for Claude Code so neither alone can stop a live session's daemon:
   cc-<id>  no running claude process has this session (~/.claude/sessions/
            <pid>.json) and its transcript is untouched for an hour
   cx-<id>  its Codex rollout is untouched for a day
-  other    (BU_NAME set by hand, "default") started over a day ago, or no
-           daemon left
+  other    (BU_NAME set by hand, "default") no browser-harness call for a day
 
 A daemon stopped by mistake costs little: the next browser-harness call in
 that session starts a new one. The daemon is first asked to release the
@@ -42,8 +41,9 @@ group, and the profile's next session would bring Chrome to the front to open
 it again. So each profile keeps one tab outside every group.
 """
 import glob, json, os, sys, time, urllib.request
+from pathlib import Path
 from browser_harness import _ipc as ipc
-from browser_harness.admin import restart_daemon
+from browser_harness.admin import _pid_number, restart_daemon
 
 HOME = os.path.expanduser("~")
 HOUR, DAY = 3600, 86400
@@ -55,6 +55,8 @@ now = time.time()
 def alive(pid):
     try:
         os.kill(pid, 0)
+        return True
+    except PermissionError:  # Codex's sandbox: it runs, we may not signal it
         return True
     except (OSError, OverflowError):
         return False
@@ -75,26 +77,19 @@ for f in glob.glob(f"{HOME}/.claude/sessions/*.json"):
         live_claude.add(sid.split("-")[0])
 
 
-def idle(name, started):
+def idle(name):
     """Seconds since the session was last active; None while it is running."""
     kind, _, sid = name.partition("-")
     if kind == "cc" and sid:
         return None if sid in live_claude else now - newest(f"{HOME}/.claude/projects/*/{sid}*.jsonl")
     if kind == "cx" and sid:
         return now - newest(f"{HOME}/.codex/sessions/*/*/*/rollout-*-{sid}*.jsonl")
-    return now - started if started is not None else float("inf")
+    return unused(name)
 
 
-def ended(name, started, grace=0):
-    age = idle(name, started)
+def ended(name, grace=0):
+    age = idle(name)
     return age is not None and age > END.get(name.split("-")[0], DAY) + grace
-
-
-def started_at(name):
-    try:
-        return os.path.getmtime(ipc._RUNTIME / f"bu-{name}.pid")
-    except OSError:
-        return None
 
 
 def release(name):
@@ -112,11 +107,12 @@ def release(name):
 
 
 def unused(name):
-    """Seconds since the session's last browser-harness call; 0 when nothing recorded one."""
+    """Seconds since the session's last browser-harness call; no record means over
+    a week, since logs are removed only after that (below)."""
     try:
         return now - os.path.getmtime(ipc.log_path(name))
     except OSError:
-        return 0
+        return float("inf")
 
 
 me = os.environ.get("BU_NAME")
@@ -125,12 +121,10 @@ for pid_file in sorted(glob.glob(str(ipc._RUNTIME / "bu-*.pid"))):
     name = os.path.basename(pid_file)[len("bu-"):-len(".pid")]
     if name == me:
         continue
-    try:
-        pid = int(open(pid_file).read().strip())
-        started = os.path.getmtime(pid_file)
-    except (ValueError, OSError):
-        continue
-    if alive(pid) and not ended(name, started):
+    # Upstream's own reader: ours took the file for a bare number, and once it
+    # held JSON no daemon was ever stopped (found 2026-12-25).
+    pid = _pid_number(Path(pid_file))
+    if not ended(name) and (pid is None or alive(pid)):
         continue
     try:
         release(name)
@@ -141,7 +135,7 @@ for pid_file in sorted(glob.glob(str(ipc._RUNTIME / "bu-*.pid"))):
     # The daemon keeps its tabs in this file and takes them back when it starts
     # again; they are free now, and another session may take them.
     ipc.state_path(name).unlink(missing_ok=True)
-    print(f"reap: {name}: " + ("still running" if alive(pid) else "stopped"))
+    print(f"reap: {name}: " + ("still running" if pid and alive(pid) else "stopped"))
 
 # Daemon logs: one per name ever used, never removed (170 on 2026-10-12), and
 # the element refs agent_helpers.py keeps beside them.
@@ -215,9 +209,8 @@ def reap_groups():
                     for key in ev("bhSessionKeys()") or []:
                         if key == me:
                             continue
-                        started = started_at(key)
-                        if ended(key, started):
-                            r = ev(f"bhReapSession({json.dumps(key)}, {json.dumps(ended(key, started, DAY))})")
+                        if ended(key):
+                            r = ev(f"bhReapSession({json.dumps(key)}, {json.dumps(ended(key, DAY))})")
                         elif unused(key) > UNUSED:
                             r = ev(f"bhCloseSession({json.dumps(key)})")
                         else:

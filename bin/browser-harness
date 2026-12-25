@@ -91,11 +91,13 @@ PY
     export OBU_PROFILE
   fi
   unset _CONF
-  if "$OBU" start; then
+  "$OBU" start --for-agent
+  _started=$?
+  if [ "$_started" -eq 0 ]; then
     BU_CDP_URL="$AGENT_CDP_URL"
     export BU_CDP_URL
   else
-    echo "browser-harness: agent Chrome unavailable; set OBU_USE_DEFAULT_CHROME=1 to fall back to the everyday Chrome." >&2
+    [ "$_started" -eq 3 ] || echo "browser-harness: agent Chrome unavailable; set OBU_USE_DEFAULT_CHROME=1 to fall back to the everyday Chrome." >&2
     exit 1
   fi
 fi

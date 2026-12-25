@@ -1,7 +1,8 @@
 #!/bin/sh
 # open-browser-use — the agent Chrome. Installed as a symlink by ../install.sh.
 #
-#   open-browser-use [start]            start it unless it is running (the wrapper does this)
+#   open-browser-use [start]            start it unless it is running
+#   open-browser-use start --for-agent  the same, but not just after it was quit (the wrapper does this)
 #   open-browser-use restart [--force]  quit and relaunch it
 #   open-browser-use window PROFILE     open a window of a Chrome profile (agent_helpers.py does this)
 #   open-browser-use reap               clean up after ended sessions (../libexec/reap.py)
@@ -33,6 +34,7 @@ REPO="$(dirname "$(dirname "$(realpath "$0")")")"
 EXTENSION="${OBU_EXTENSION:-$REPO/extension}"
 BH_PY="$HOME/.local/share/uv/tools/browser-harness/bin/python3"
 BACKUPS="${OBU_LOGIN_BACKUPS:-$(dirname "$DATA")/login-backups}"
+QUIT_GRACE=120  # seconds after Chrome closed in which an agent's call does not start it
 
 usage() { echo "usage: open-browser-use [start | restart [--force] | window PROFILE | reap | restore-login | --version]" >&2; exit 2; }
 case "${1:-start}" in
@@ -203,18 +205,35 @@ if [ "${1:-}" = "restart" ]; then
   if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then self="cc-${CLAUDE_CODE_SESSION_ID%%-*}"
   elif [ -n "${CODEX_THREAD_ID:-}" ]; then self="cx-${CODEX_THREAD_ID%%-*}"; fi
   self="${BU_NAME:-$self}"
-  others=""
-  for f in "${XDG_CONFIG_HOME:-$HOME/.config}"/browser-harness/runtime/bu-*.pid; do
-    [ -e "$f" ] || continue
-    name=$(basename "$f" .pid); name=${name#bu-}
-    [ "$name" = "$self" ] && continue
-    pid=$(cat "$f" 2>/dev/null)
-    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && others="$others $name"
-  done
-  if [ -n "$others" ] && [ "${2:-}" != "--force" ]; then
-    echo "open-browser-use: not restarting — other sessions have live daemons:$others" >&2
-    echo "  Closing Chrome would close their tabs. Ask the user, then use restart --force." >&2
-    exit 2
+  if [ "${2:-}" != "--force" ]; then
+    # Upstream's own reader of its pid files: this one took them for a bare
+    # number, and once they held JSON it saw no session at all and restarted
+    # under three others (2026-12-11). Not knowing counts as a session.
+    others=$("$BH_PY" -I - "$self" <<'PY'
+import os, sys
+from browser_harness import _ipc
+from browser_harness.admin import _pid_number
+
+
+def attached(pid_file):
+    try:
+        os.kill(_pid_number(pid_file), 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, TypeError):  # may not signal it (Codex's sandbox), or unreadable
+        pass
+    return True
+
+
+files = {p.name[len("bu-"):-len(".pid")]: p for p in sorted(_ipc._RUNTIME.glob("bu-*.pid"))}
+print(*(name for name, p in files.items() if name != sys.argv[1] and attached(p)))
+PY
+    ) || others="(could not be read)"
+    if [ -n "$others" ]; then
+      echo "open-browser-use: not restarting — other sessions have live daemons: $others" >&2
+      echo "  Closing Chrome would close their tabs. Ask the user, then use restart --force." >&2
+      exit 2
+    fi
   fi
   if alive; then
     "$BH_PY" -I - "$ENDPOINT" <<'PY'
@@ -238,6 +257,23 @@ fi
 
 # The user may have closed every window; Chrome keeps running without one.
 alive && { ensure_window 1; exit 0; }
+
+# macOS quits Chrome early in a restart or shutdown, and cancels it when Chrome
+# comes back, as relaunching it did until 2026-11-28. An agent's call must not
+# bring it back either. Nothing tells a script that a shutdown is under way, but
+# Chrome was quit just before, and it saves its files as it quits (2026-12-24:
+# 15:28:22, the Mac went down at 15:29). A crash looks the same and waits too.
+if [ "${2:-}" = "--for-agent" ] && [ -e "$DATA/Local State" ]; then
+  saved=$(stat -f %m "$DATA/Local State" "$DATA"/*/Preferences 2>/dev/null | sort -n | tail -1)
+  left=$((saved + QUIT_GRACE - $(date +%s)))
+  # Still closing: it no longer answers, and has not saved its files yet.
+  pgrep -qf -- "--user-data-dir=$DATA --profile-directory" && left=$QUIT_GRACE
+  if [ "$left" -gt 0 ]; then
+    echo "open-browser-use: the agent Chrome is closing or closed moments ago, perhaps because the Mac is restarting, so it is not opened for another $left s." >&2
+    echo "  Try again then; the user can open it now with: open-browser-use start" >&2
+    exit 3
+  fi
+fi
 backup_logins
 
 # Which profile to open: the session's, else the last used, so a profile the

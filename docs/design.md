@@ -262,9 +262,12 @@ A ref keeps naming one element:
 - Before the press, the element is scrolled into view and its centre is hit
   tested: hidden, zero-sized, disabled, outside the viewport or covered by
   another element (its label counts as the element) is an error and nothing is
-  clicked. A one-shot `mousedown` listener then confirms the press reached the
-  element; one that landed elsewhere (a dialog that opened in between) is an
-  error too.
+  clicked. A listener for `pointerdown` and `mousedown`, whichever comes first,
+  then confirms the press reached the element; one that landed elsewhere (a
+  dialog that opened in between), or that the page never saw, is an error too.
+  It listened for `mousedown` alone until 2026-12-25: a page that cancels
+  `pointerdown`, as most menu buttons do, gets no `mousedown`, so 25 clicks in
+  December were reported as misses, most of them on menus and drop-downs.
 
 Measured on Chrome 157, 2026-11-19, on TodoMVC's React example in a background
 tab: typing three items by ref, toggling one by ref, routing to `#/active` and
@@ -309,7 +312,7 @@ session has ended when its agent's own records say so:
 |---|---|
 | `cc-<id>` | no running `claude` process holds the session (`~/.claude/sessions/<pid>.json`) **and** its transcript is an hour old |
 | `cx-<id>` | its Codex rollout file is a day old |
-| anything else | the daemon started a day ago, or no daemon is left |
+| anything else | it has made no browser-harness call for a day |
 
 Claude Code needs both signals so neither alone can stop a live session. For an
 ended session, unmarked tabs close at once and marked ones a day later. A
@@ -344,9 +347,23 @@ Every session's tabs live in one Chrome, so restarting it closes work in
 progress. It happened: a restart to load a new extension closed another
 session's login page that the user was about to use. `open-browser-use restart`
 now refuses while another session's daemon is alive, and only `--force`, after
-the user agrees, goes ahead. Browser-wide settings count the same: turning off
+the user agrees, goes ahead. Who is attached is read with upstream's own reader
+of its pid files, by the reaper too: both once took such a file for a bare
+number, and when it held JSON the guard saw nobody (two restarts under three
+other sessions on 2026-12-11) and the reaper stopped no daemon. When it cannot be
+read, the restart is refused. Browser-wide settings count the same: turning off
 tab sync once closed every session's groups, because Chrome removes
 account-stored groups from the device when that data type is switched off.
+
+**Not during a shutdown.** macOS quits Chrome early in a restart of the Mac and
+cancels the restart when Chrome comes back, which a relauncher in the author's
+setup caused until 2026-11-28. The wrapper starts Chrome for any agent's call,
+so it could do the same. A script cannot ask whether a shutdown is under way,
+but Chrome saves its files as it quits, so for two minutes after they were last
+written the wrapper refuses to start it (`start --for-agent`); a plain
+`open-browser-use start` goes ahead. After a crash agents wait as well, since the
+files look the same. A shutdown that another app holds up for longer than two
+minutes is not covered.
 
 ## Upstream settings
 
