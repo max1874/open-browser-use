@@ -107,8 +107,13 @@ def restart_daemon(name=None, require_clean=False):
         return _restart_daemon(name, require_clean)
     with _admin._spawn_lock(_SHARED, timeout=30) as lock:
         process = _admin._fingerprinted_pending_generation(_PID_FILE)
-        if lock.fd is not None and process and process[0] == _daemon:  # else another session has replaced it
-            os.kill(_daemon, signal.SIGKILL)
+        if lock.fd is None or not _daemon:
+            return
+        if process and process[0] == _daemon:  # else another session has replaced it
+            with contextlib.suppress(ProcessLookupError):  # it was on its way out
+                os.kill(_daemon, signal.SIGKILL)
+        elif not process and _ipc.identify(_SHARED) == _daemon:  # Codex's sandbox allows neither ps nor signals
+            _restart_daemon(name, require_clean)
 
 
 def ensure_daemon(wait=None, name=None, env=None):
@@ -133,16 +138,19 @@ if _SHARED and not _daemon and (_daemon := _hung()):
 
 def _send(req, **kwargs):
     """Upstream's request to the daemon, which may be replaced while a script runs."""
+    global _armed
     try:
         answer = _daemon_send(req, **kwargs)
     except (FileNotFoundError, ConnectionRefusedError):  # it is gone and got nothing
         if _bh.NAME != _SHARED:
             raise
         ensure_daemon()
+        _armed = False
         answer = _daemon_send(req, **kwargs)
     except (ConnectionResetError, BrokenPipeError):
         answer = None
     if not answer:  # it stopped before it answered; upstream returns {} then, as if all were well
+        _armed = False
         raise RuntimeError(f"daemon-restarted: the connection to Chrome was replaced during {req.get('method') or req.get('meta')}, "
                            "which may or may not have been done. Look at the page before you repeat it.")
     return answer
@@ -329,6 +337,7 @@ def _dir_of(sw):
                     break
             _orig_cdp("Page.navigate", session_id=sid, url="about:blank")
         finally:
+            _orig_cdp("Target.detachFromTarget", sessionId=sid)
             _bh._send({"meta": "release_tabs"})
     if not path:
         raise RuntimeError("chrome://version did not say which Chrome profile it is in")

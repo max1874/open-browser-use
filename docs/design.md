@@ -98,7 +98,9 @@ What one daemon for all adds is that its failures reach everyone:
   whichever daemon there is by then; one just started by the other session ran
   on unreachable. It also waits up to 15 s for a daemon with requests under way.
   Ours takes the lock that starting one takes, and kills only the process it
-  found when the script began.
+  found when the script began. Codex's `workspace-write` sandbox allows neither
+  `ps` nor signals: there the daemon is asked to stop, and a hung one waits for a
+  session outside the sandbox.
 
 Measured on Chrome 159, 2026-12-25, on a second agent Chrome with two profiles:
 
@@ -242,7 +244,9 @@ daemon release an ended session's tabs. A session that called `close_session()`
 keeps those it marked for the user until another one wants them: the daemon
 does not know that it is done, the extension does (`bhOwner`), so the helpers
 then have the daemon release them first, unless that session has unmarked tabs
-too: then it is at work again, in another profile. Either way the tab moves to the group of
+too: then it is at work again, in another profile. Upstream releases all of a
+session's tabs or none, so its other kept tabs become free with the one that is
+wanted; they stay open. Either way the tab moves to the group of
 the session that takes it, so its `close_session()` and the reaper treat it as
 that session's. There is no way to take a tab from a running session and no
 override: an agent would reach for it at the first refusal, and a second session

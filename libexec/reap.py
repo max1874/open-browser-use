@@ -40,7 +40,6 @@ group, and the profile with it. So each profile keeps one tab outside every
 group.
 """
 import glob, json, os, re, sys, time, urllib.request
-from pathlib import Path
 from browser_harness import _ipc as ipc
 from browser_harness.admin import _pid_number, restart_daemon
 
@@ -114,20 +113,21 @@ def unused(name):
         return float("inf")
 
 
-def owners(daemon):
-    """The sessions that hold tabs, which the daemon writes down at every change."""
+def held(daemon):
+    """Each session's tabs, which the daemon writes down at every change."""
     try:
-        return list(json.loads(ipc.state_path(daemon).read_text()))
+        return {session: o["tabs"] for session, o in json.loads(ipc.state_path(daemon).read_text()).items()}
     except (OSError, ValueError):
-        return []
+        return {}
 
 
 me = os.environ.get("BH_OWNER")
+names = sorted(os.path.basename(f)[len("bu-"):-len(".pid")] for f in glob.glob(str(ipc._RUNTIME / "bu-*.pid")))
+in_shared = {t for name in names if SHARED.fullmatch(name) for tabs in held(name).values() for t in tabs}
 
-for pid_file in sorted(glob.glob(str(ipc._RUNTIME / "bu-*.pid"))):
-    name = os.path.basename(pid_file)[len("bu-"):-len(".pid")]
+for name in names:
     if SHARED.fullmatch(name):
-        for session in owners(name):
+        for session in held(name):
             if session != me and ended(session):
                 release(name, session)
         continue
@@ -135,11 +135,13 @@ for pid_file in sorted(glob.glob(str(ipc._RUNTIME / "bu-*.pid"))):
         continue
     # Upstream's own reader: ours took the file for a bare number, and once it
     # held JSON no daemon was ever stopped (found 2026-12-25).
-    pid = _pid_number(Path(pid_file))
+    pid = _pid_number(ipc.pid_path(name))
     if not ended(name) and (pid is None or alive(pid)):
         continue
     try:
-        release(name, name)
+        # Not tabs that went on to the shared daemon: this one knows neither their marks there nor who has them now.
+        if in_shared.isdisjoint(t for tabs in held(name).values() for t in tabs):
+            release(name, name)
         restart_daemon(name)  # also clears the endpoint and pid file of a dead one
     except Exception as e:
         print(f"reap: {name}: {e}", file=sys.stderr)
@@ -153,6 +155,8 @@ for pid_file in sorted(glob.glob(str(ipc._RUNTIME / "bu-*.pid"))):
 # from three weeks of one daemon per session.
 for f in {*ipc._TMP.glob("bu-*.*"), *ipc._RUNTIME.glob("bu-*.*")}:
     name = f.name[len("bu-"):].split(".")[0]
+    if name == me or SHARED.fullmatch(name):  # may be starting now, holding its .spawnlock
+        continue
     try:
         # A cloud browser's marker keeps its name from falling back to the local Chrome.
         if not ipc.pid_path(name).exists() and now - f.stat().st_mtime > 7 * DAY and \
