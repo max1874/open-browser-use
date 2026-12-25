@@ -235,16 +235,16 @@ Every session's tabs live in one Chrome, and `switch_tab()`, `js(target_id=)`,
 refuses one that another session holds with `tab-taken`. A session holds the
 tabs it opened or switched to, and those they opened; the user's own are open to
 anyone. Until v0.3.0 the lock was ours, by tab group, as the daemons did not know
-of each other. Tab groups still count for a session with a daemon of its own,
-from before v0.3.0 or for the same Chrome through `BU_CDP_URL`: the shared daemon
-does not know its tabs, so the helpers refuse them while that daemon runs.
+of each other. Tab groups still count for a session with a daemon of its own
+from before v0.3.0: the shared daemon does not know its tabs, so the helpers
+refuse them while that daemon runs.
 
 A tab changes hands one way: its session lets go of it. The reaper has the
 daemon release an ended session's tabs. A session that called `close_session()`
 keeps those it marked for the user until another one wants them: the daemon
 does not know that it is done, the extension does (`bhOwner`), so the helpers
 then have the daemon release them first, unless that session has unmarked tabs
-too: then it is at work again, in another profile. Upstream releases all of a
+too: then it is at work again, perhaps in another profile. Upstream releases all of a
 session's tabs or none, so its other kept tabs become free with the one that is
 wanted; they stay open. Either way the tab moves to the group of
 the session that takes it, so its `close_session()` and the reaper treat it as

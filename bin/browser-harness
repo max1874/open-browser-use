@@ -38,6 +38,9 @@ export BH_OWNER_IDLE="${BH_OWNER_IDLE:-86400}"
 # browser, by its id or by the name start_remote_daemon() gave its daemon.
 _RUNTIME="${BH_HOME:-${BROWSER_HARNESS_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/browser-harness}}/runtime"
 _RUNTIME="${BH_RUNTIME_DIR:-${BH_TMP_DIR:-$_RUNTIME}}"
+# The agent Chrome's own address is no other browser: a second daemon on it would
+# not know which tabs the shared one's sessions hold.
+[ "${BU_CDP_URL:-}" = "$AGENT_CDP_URL" ] && unset BU_CDP_URL
 _pinned="${BU_CDP_URL:-}${BU_CDP_WS:-}${BU_BROWSER_ID:-}"
 [ -n "${BU_NAME:-}" ] && grep -qs '"cloud"' "$_RUNTIME/bu-$BU_NAME.remote" && _pinned=cloud
 case "${1:-}" in
@@ -98,6 +101,7 @@ PY
   "$OBU" start --for-agent
   _started=$?
   if [ "$_started" -eq 0 ]; then
+    export OBU_ASKED_NAME="${BU_NAME:-}"  # agent_helpers.py checks that it is no other browser's
     export BU_CDP_URL="$AGENT_CDP_URL" BU_NAME="obu-${OBU_PORT:-9333}"
   else
     [ "$_started" -eq 3 ] || echo "browser-harness: agent Chrome unavailable; set OBU_USE_DEFAULT_CHROME=1 to fall back to the everyday Chrome." >&2

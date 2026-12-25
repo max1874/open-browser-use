@@ -123,7 +123,15 @@ def held(daemon):
 
 me = os.environ.get("BH_OWNER")
 names = sorted(os.path.basename(f)[len("bu-"):-len(".pid")] for f in glob.glob(str(ipc._RUNTIME / "bu-*.pid")))
-in_shared = {t for name in names if SHARED.fullmatch(name) for tabs in held(name).values() for t in tabs}
+
+
+def in_shared():
+    """The tabs held in daemons that serve every session, running or not."""
+    files = (f.name[len("bu-"):-len(".owners.json")] for f in ipc._RUNTIME.glob("bu-*.owners.json"))
+    return {t for name in files if SHARED.fullmatch(name) for tabs in held(name).values() for t in tabs}
+
+
+moved = in_shared()  # before any is released below
 
 for name in names:
     if SHARED.fullmatch(name):
@@ -140,7 +148,7 @@ for name in names:
         continue
     try:
         # Not tabs that went on to the shared daemon: this one knows neither their marks there nor who has them now.
-        if in_shared.isdisjoint(t for tabs in held(name).values() for t in tabs):
+        if (moved | in_shared()).isdisjoint(t for tabs in held(name).values() for t in tabs):
             release(name, name)
         restart_daemon(name)  # also clears the endpoint and pid file of a dead one
     except Exception as e:

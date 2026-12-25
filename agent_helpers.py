@@ -73,26 +73,26 @@ _KEY = _bh.OWNER  # this session, to the daemon and to the extension; set by bin
 _PID_FILE = _ipc.pid_path(_bh.NAME)
 _ensure_daemon, _restart_daemon, _daemon_send = _admin.ensure_daemon, _admin.restart_daemon, _bh._send
 
-# BU_NAME=<x> is this session's name here, but x may have a browser of its own.
-if _SHARED and (_own := _admin._ping(_KEY).get("endpoint")) not in (None, _ipc.endpoint_label()):
-    raise RuntimeError(f"browser-mismatch: {_KEY} has a daemon that drives {_own}, not the agent Chrome. Nothing was sent. "
+# BU_NAME=<x> names a session here, but x may have a browser of its own.
+_asked = os.environ.get("OBU_ASKED_NAME")
+if _SHARED and _asked and (_own := _admin._ping(_asked).get("endpoint")) not in (None, _ipc.endpoint_label()):
+    raise RuntimeError(f"browser-mismatch: {_asked} has a daemon that drives {_own}, not the agent Chrome. Nothing was sent. "
                        "Give the BU_CDP_URL or BU_CDP_WS it was started with again, or use another name.")
 
 
-def _hung():
-    """The pid of a daemon that should be up but has answered nothing for 15 s, or None.
+def _hung(process):
+    """Whether this daemon should be up and answers nothing for 15 s.
 
     Upstream takes it for one that is still starting and waits a minute for it,
     on every call of every session (0.1.15, 2026-12-25)."""
-    process = _admin._fingerprinted_pending_generation(_PID_FILE)
-    if not process or time.time() - _PID_FILE.stat().st_mtime < 60:  # none, or it may be starting
-        return None
+    if time.time() - _PID_FILE.stat().st_mtime < 60:  # it may be starting
+        return False
     end = time.monotonic() + 15
     while (left := end - time.monotonic()) > 0:
         if _ipc.ping(_SHARED, timeout=left) or _admin._fingerprinted_pending_generation(_PID_FILE) != process:
-            return None
+            return False
         time.sleep(0.2)
-    return process[0]
+    return True
 
 
 def restart_daemon(name=None, require_clean=False):
@@ -110,10 +110,16 @@ def restart_daemon(name=None, require_clean=False):
         if lock.fd is None or not _daemon:
             return
         if process and process[0] == _daemon:  # else another session has replaced it
+            with contextlib.suppress(Exception):  # it may have just started, see ensure_daemon()
+                _ipc.ping(_SHARED) and _daemon_send({"meta": "name_session"})
             with contextlib.suppress(ProcessLookupError):  # it was on its way out
                 os.kill(_daemon, signal.SIGKILL)
         elif not process and _ipc.identify(_SHARED) == _daemon:  # Codex's sandbox allows neither ps nor signals
-            _restart_daemon(name, require_clean)
+            with contextlib.suppress(OSError):
+                _daemon_send({"meta": "shutdown"})
+            end = time.monotonic() + 20
+            while _PID_FILE.exists() and time.monotonic() < end:  # removed last
+                time.sleep(0.1)
 
 
 def ensure_daemon(wait=None, name=None, env=None):
@@ -132,8 +138,10 @@ def ensure_daemon(wait=None, name=None, env=None):
 
 _admin.restart_daemon = restart_daemon  # ensure_daemon() calls it when Chrome does not answer
 _daemon = _ipc.identify(_bh.NAME)  # the pid of the one this script uses
-if _SHARED and not _daemon and (_daemon := _hung()):
-    restart_daemon()
+if _SHARED and not _daemon and (_silent := _admin._fingerprinted_pending_generation(_PID_FILE)):
+    _daemon = _silent[0]
+    if _hung(_silent):
+        restart_daemon()
 
 
 def _send(req, **kwargs):
@@ -445,7 +453,7 @@ def _taking(target_id):
     if key != _KEY and owner["done"]:
         with _as(key):
             held = [t for t in _bh._send({"meta": "tabs"})["tabs"] if t["owner"] == "you"]
-            if all(t["mark"] or _blank(t["url"]) for t in held):  # else it is at work in another profile
+            if all(t["mark"] for t in held):  # else it is at work in another profile
                 _bh._send({"meta": "release_tabs"})
     elif key != _KEY and _ipc.ping(key):  # a daemon of its own, from before v0.3.0, which the shared one does not know
         raise RuntimeError(f"tab-taken: tab {target_id} is driven by session {key}. Nothing was sent.")
