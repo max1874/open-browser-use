@@ -1,0 +1,13 @@
+<!-- A browser window in one line, and the pointer of extension/bh_active_tab.js where its corner would be. PNGs: extension/icons 48 and 128, icon.png. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <filter id="blur" x="-1" y="-1" width="3" height="3"><feGaussianBlur stdDeviation="34"/></filter>
+    <path id="pointer" d="M0 0L33 92Q35 97 38 92L51 59Q53 53 59 51L92 38Q97 35 92 33Z" transform="translate(562 562) scale(3.2)" stroke-linejoin="round"/>
+  </defs>
+  <rect width="1024" height="1024" rx="230" fill="#0f1015"/>
+  <path d="M515.4 788H358A150 150 0 0 1 208 638V358A150 150 0 0 1 358 208H638A150 150 0 0 1 788 358V515.4" fill="none" stroke="#f4f5f8" stroke-width="24" stroke-linecap="round"/>
+  <g fill="#f4f5f8"><circle cx="337" cy="337" r="14.9"/><circle cx="387.4" cy="337" r="14.9"/><circle cx="437.8" cy="337" r="14.9"/></g>
+  <use href="#pointer" fill="#339cff" stroke="#339cff" stroke-width="26" filter="url(#blur)" opacity=".75"/>
+  <use href="#pointer" fill="#fff" stroke="#fff" stroke-width="25.5"/>
+  <use href="#pointer" fill="#111" stroke="#111" stroke-width="8"/>
+</svg>

@@ -1,7 +1,13 @@
+<img src="docs/icon/icon.png" width="96" alt="">
+
 # open-browser-use
 
 Open Browser Use lets several coding agents share one real, logged-in browser on
 your Mac at the same time, in the background, without ever taking your screen.
+
+<img src="docs/demo.gif" width="800" alt="Three agent sessions open tabs in their own coloured groups of one Chrome, one of them clicks through a menu, and two close their tabs again, while an editor stays in front and is typed in">
+
+Drawn from what three scripted sessions called and printed in one run (Chrome 159, 2026-12-25).
 
 It is a thin layer on top of [browser-use/browser-harness](https://github.com/browser-use/browser-harness).
 browser-harness gives an agent direct control of Chrome over the DevTools
@@ -21,6 +27,11 @@ Code, Codex and their sub-agents:
 > Status: early. This is the public home of a setup that has run daily on one
 > Mac since August 2026, on Google Chrome, and has been installed from scratch
 > on a second one. See [todo.md](todo.md).
+
+The agent Chrome, captured in the background: three sessions, each with its named
+group, and the pointer of the one that just opened a menu.
+
+<img src="docs/tabs.png" width="800" alt="A Chrome window with three coloured tab groups named Plan a week in Oslo, Check the v0.3.0 release and Fix the dropdown menu, and the agent's pointer on a menu button">
 
 ## How it fits together
 

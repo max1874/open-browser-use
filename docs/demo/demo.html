@@ -1,0 +1,96 @@
+<!doctype html>
+<!-- Drawn, not recorded: a replay of a run on Chrome 159, 2026-12-25, in a throwaway profile. Three scripted
+     sessions shared one daemon; RUN holds what they called and printed, and when (seconds). In 120 samples of the
+     frontmost app during that run Chrome was never it. The editor stands for the app that was in front. -->
+<meta charset="utf-8">
+<style>
+* { box-sizing: border-box; margin: 0 }
+body { width: 1200px; height: 640px; background: #0b0c0e; color: #e9ebf0; font: 13px/1 ui-monospace, monospace; overflow: hidden; position: relative; -webkit-font-smoothing: antialiased }
+body > *, .page > * { position: absolute }
+h1 { left: 48px; top: 44px; font: 700 28px/37px "Helvetica Neue", sans-serif; letter-spacing: -.5px }
+h1 span, .out, .foot span { color: #868a94 }
+.log { left: 48px; width: 470px; padding-left: 14px; border-left: 3px solid var(--c); white-space: nowrap }
+.log div { height: 21px; line-height: 21px; overflow: hidden; text-overflow: ellipsis }
+.log .who { font: 600 14px/21px "Helvetica Neue", sans-serif; color: var(--c) }
+.win { border: 1px solid #2c2f36; border-radius: 12px; background: #131418; overflow: hidden }
+#chrome { left: 560px; top: 48px; width: 592px; height: 500px }
+.tabs { position: absolute; inset: 0 auto 0 0; width: 216px; padding: 40px 10px; background: #1c1e23; font: 12px/1 "Helvetica Neue", sans-serif }
+.dots { position: absolute; left: 14px; top: 14px; display: flex; gap: 7px } .dots i { width: 10px; height: 10px; border-radius: 5px; background: #41444c }
+.group { height: 25px; line-height: 25px; border-radius: 7px; padding: 0 9px; background: var(--c); color: #15161a; font-weight: 600; white-space: nowrap }
+.tab { margin: 3px 0 3px 4px; padding: 0 8px 0 12px; height: 24px; line-height: 24px; border-left: 2px solid var(--c); color: #b9bdc7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.tab.on { color: #fff; background: #30333b; border-radius: 0 7px 7px 0 } .gap { height: 8px }
+.page { position: absolute; left: 216px; inset-block: 0; right: 0 }
+.url { left: 12px; right: 12px; top: 10px; height: 24px; line-height: 24px; border-radius: 12px; padding: 0 12px; background: #212329; color: #a5a9b3; font: 12px/24px "Helvetica Neue", sans-serif }
+.page h2 { left: 24px; top: 54px; font: 700 21px/1 "Helvetica Neue", sans-serif }
+.card { left: 24px; right: 24px; top: 92px; height: 382px; border-radius: 9px; background: linear-gradient(135deg, #3f63dd, #8e4ec6) }
+.button { left: 170px; top: 150px; width: 34px; height: 34px; border-radius: 17px; background: #fff } .button::before { content: ""; position: absolute; left: 10px; top: 11px; width: 14px; height: 12px; border: solid #5b48c2; border-width: 2px 0; background: linear-gradient(#5b48c2, #5b48c2) 0 3px / 14px 2px no-repeat }
+.menu { left: 87px; top: 196px; width: 200px; padding: 6px 0; border-radius: 7px; background: #fff; color: #5746af; font: 13px/25px "Helvetica Neue", sans-serif; box-shadow: 0 10px 30px #0006 } .menu div { padding-left: 28px; position: relative } .menu .off { color: #b9bbc6 } .menu .ok::before { content: "✓"; position: absolute; left: 11px }
+svg { overflow: visible; filter: drop-shadow(0 0 7px #339cff) drop-shadow(0 0 2px #339cff) }
+#editor { left: 330px; top: 394px; width: 452px; height: 170px; background: #15161b; box-shadow: 0 24px 60px #000c }
+#editor header { height: 33px; line-height: 33px; padding-left: 74px; border-bottom: 1px solid #2c2f36; font: 600 12px/33px "Helvetica Neue", sans-serif; color: #a5a9b3 } #editor .dots { top: 12px }
+pre { font: 13px/23px ui-monospace, monospace; padding: 9px 16px } .k { color: #c792ea } .s { color: #a5d6a7 } .f { color: #82aaff } .caret { border-right: 2px solid #82aaff }
+.foot { left: 48px; right: 48px; top: 586px; border-top: 1px solid #24262c; padding-top: 16px; font: 14px/20px "Helvetica Neue", sans-serif; display: flex; gap: 38px } .foot b { font: 700 17px/20px ui-monospace, monospace; margin-right: 6px }
+</style>
+<h1>Three agent sessions, one Chrome.<br><span>You keep typing.</span></h1>
+<div id="logs"></div>
+<div id="chrome" class="win"><div class="tabs"><div class="dots"><i></i><i></i><i></i></div><div id="tabs"></div></div><div class="page" id="page"></div></div>
+<div id="editor" class="win"><div class="dots"><i></i><i></i><i></i></div><header>invoice.ts</header><pre id="code"></pre></div>
+<div class="foot"><div><b>3</b><span>sessions</span></div><div><b>1</b><span>Chrome</span></div><div><b>0</b><span>times it came to the front</span></div></div>
+<script>
+const FPS = 12, SPEED = 1.25, LENGTH = 12, FIRST = 7.2; // opens on the full picture, so a still of it says it all
+const RUN = [
+  { name: "🐛 Fix the dropdown menu", color: "#78d9ec", from: 0, tabs: [["Dropdown Menu – Radix Primitives", 0, 99]], calls: [
+    [0, 'new_tab("radix-ui.com/…/dropdown-menu")', ""],
+    [1.38, 'click("@e467")', 'click @e467 button "Customise options":'],
+    [3.63, 'click("@e697")', 'click @e697 menuitemcheckbox "Show Full URLs":'],
+    [5.55, 'click("@e467")', 'click @e467 button "Customise options":'],
+    [6.34, "snapshot()", 'menuitemcheckbox "Show Full URLs" [checked]']] },
+  { name: "🚀 Check the v0.3.0 release", color: "#fcad70", from: 0.4, tabs: [["Releases · max1874/open-browser-use", 0.4, 9.51], ["One daemon for every session (v0.3.0)", 4.98, 9.51]], calls: [
+    [0.02, 'new_tab("github.com/…/releases")', ""],
+    [4.98, 'new_tab("github.com/…/pull/11")', "", 5.42, "One daemon for every session (v0.3.0) by max1874"],
+    [9.5, "close_session()", "{'closed': 2, 'kept': 0}"]] },
+  { name: "✈️ Plan a week in Oslo", color: "#ff8bcb", from: 1.54, tabs: [["Oslo – Travel guide at Wikivoyage", 1.54, 10.51], ["Oslo - Wikipedia", 6.35, 99]], calls: [
+    [0.6, 'name_session("✈️ Plan a week in Oslo")', ""],
+    [1.54, 'new_tab("en.wikivoyage.org/wiki/Oslo")', "", 1.9, "Oslo – Travel guide at Wikivoyage"],
+    [6.35, 'new_tab("en.wikipedia.org/wiki/Oslo")', "", 6.8, "Oslo - Wikipedia"],
+    [8, 'mark_tab("deliverable")', ""],
+    [10.5, "close_session()", "{'closed': 1, 'kept': 1}"]] },
+];
+const BUTTON = [187, 168], ITEM = [150, 340], MOVES = [[1.38, [250, 210], BUTTON], [3.63, BUTTON, ITEM], [5.55, ITEM, BUTTON]];
+const CODE = `export function total(lines: Line[]) {
+  return lines.reduce(
+    (sum, line) => sum + line.price, 0);
+}
+
+`;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const paint = (s) => esc(s).replace(/\b(export|function|return)\b/g, '<i class="k" style="font-style:normal">$1</i>').replace(/\b(total|reduce)\b/g, '<i class="f" style="font-style:normal">$1</i>');
+
+const frames = Math.round((LENGTH / SPEED) * FPS);
+function frame(i) {
+  const t = (FIRST + (i / FPS) * SPEED) % LENGTH;
+  $("logs").innerHTML = RUN.map((s, n) => {
+    const [, call, out, later, more] = s.calls.findLast((c) => c[0] <= t) ?? [0, "", ""];
+    return `<div class="log" style="position:absolute;--c:${s.color};top:${n * 80}px;left:0"><div class="who">${s.name}</div><div>${esc(call)}</div><div class="out">${esc(t >= later ? more : out)}</div></div>`;
+  }).join("");
+  $("tabs").innerHTML = RUN.map((s, n) => {
+    const tabs = s.tabs.filter(([, from, to]) => from <= t && t < to);
+    return tabs.length ? `<div style="--c:${s.color}"><div class="group">${s.name}</div>${tabs.map(([title]) => `<div class="tab${n ? "" : " on"}">${title}</div>`).join("")}</div><div class="gap"></div>` : "";
+  }).join("");
+  const open = (t >= 1.5 && t < 3.75) || t >= 5.67, checked = t >= 3.75;
+  const move = MOVES.findLast((m) => m[0] - 0.45 <= t);
+  const ARROW = "M0 0L33 92Q35 97 38 92L51 59Q53 53 59 51L92 38Q97 35 92 33Z";
+  let pointer = "";
+  if (move) {
+    const k = Math.min(1, (t - move[0] + 0.45) / 0.45), e = 1 - (1 - k) ** 3, [x, y] = [0, 1].map((a) => move[1][a] + (move[2][a] - move[1][a]) * e);
+    pointer = `<svg style="left:${x}px;top:${y}px" width="22" height="22" viewBox="0 0 100 100" stroke-linejoin="round"><path d="${ARROW}" fill="#fff" stroke="#fff" stroke-width="26"/><path d="${ARROW}" fill="#111" stroke="#111" stroke-width="8"/></svg>`;
+  }
+  $("page").innerHTML = `<div class="url">radix-ui.com/primitives/docs/components/dropdown-menu</div><h2>Dropdown Menu</h2><div class="card"></div><div class="button"></div>${
+    open ? `<div class="menu"><div>New Tab</div><div>New Window</div><div class="off">New Private Window</div><div>More Tools</div><div class="ok">Show Bookmarks</div><div class="${checked ? "ok" : ""}">Show Full URLs</div></div>` : ""}${pointer}`;
+  const typed = (CODE + CODE).slice(0, CODE.length + Math.round((i / frames) * CODE.length));
+  $("code").innerHTML = typed.split("\n").slice(-5).map(paint).join("\n") + '<span class="caret"></span>';
+}
+$("logs").style.cssText = "left:48px;top:142px";
+frame(+(new URLSearchParams(location.search).get("frame") ?? 0));
+</script>
