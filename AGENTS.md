@@ -22,7 +22,7 @@ install.sh after running the product on it.
 - Check whether a skill is registered by a deterministic dump
   (`codex debug prompt-input`), never by asking a model which skills it has.
   `SKILL.md` must be a real file; a symlinked `SKILL.md` is skipped silently.
-- When any of the extension's code changes, bump `self.bhApi` in
+- When any of the extension's code or icons change, bump `self.bhApi` in
   `extension/bh_session_groups_sw.js` and `_GROUPS_API` in `agent_helpers.py`
   together.
 - Prefer removing a hazard in code over adding a sentence to the skill. Count
