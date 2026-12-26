@@ -1,12 +1,11 @@
-<!-- icon.svg for 16 and 32 pixels: a heavier line, a larger pointer and no dots. PNGs: extension/icons 16 and 32. -->
+<!-- icon.svg for 16 and 32 pixels: a heavier line and a white pointer without an outline. PNGs: extension/icons 16 and 32. -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
     <filter id="blur" x="-1" y="-1" width="3" height="3"><feGaussianBlur stdDeviation="34"/></filter>
-    <path id="pointer" d="M0 0L33 92Q35 97 38 92L51 59Q53 53 59 51L92 38Q97 35 92 33Z" transform="translate(504 504) scale(4)" stroke-linejoin="round"/>
+    <path id="pointer" d="M0 0L33 92Q35 97 38 92L51 59Q53 53 59 51L92 38Q97 35 92 33Z" transform="translate(548 528) scale(3.6)" stroke-linejoin="round"/>
   </defs>
   <rect width="1024" height="1024" rx="230" fill="#0f1015"/>
-  <path d="M432 864H340A180 180 0 0 1 160 684V340A180 180 0 0 1 340 160H684A180 180 0 0 1 864 340V432" fill="none" stroke="#f4f5f8" stroke-width="64" stroke-linecap="round"/>
-  <use href="#pointer" fill="#339cff" stroke="#339cff" stroke-width="26" filter="url(#blur)"/>
-  <use href="#pointer" fill="#fff" stroke="#fff" stroke-width="38"/>
-  <use href="#pointer" fill="#111" stroke="#111" stroke-width="8"/>
+  <path d="M432 864H340A180 180 0 0 1 160 684V340A180 180 0 0 1 340 160H684A180 180 0 0 1 864 340V440" fill="none" stroke="#f4f5f8" stroke-width="54" stroke-linecap="round"/>
+  <use href="#pointer" fill="#339cff" stroke="#339cff" stroke-width="26" filter="url(#blur)" opacity=".8"/>
+  <use href="#pointer" fill="#fff" stroke="#fff" stroke-width="14"/>
 </svg>
