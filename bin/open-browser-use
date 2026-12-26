@@ -278,8 +278,8 @@ PY
       exit 2
     fi
   fi
-  # SIGTERM is an ordinary quit. CDP's Browser.close closed the tabs but left
-  # the process, which went on as before (2026-12-11, three restarts).
+  # SIGTERM also ends a Chrome that a page with unsaved input, or
+  # --no-startup-window (until 2026-12-26), keeps from quitting.
   if pid=$(chrome_pid); then
     kill -TERM $pid
     i=0
@@ -367,6 +367,9 @@ for d, name in names.items():
               f"  Once, in that profile: chrome://extensions → Developer mode → Load unpacked → {extension}", file=sys.stderr)
 PY
 
+# --silent-launch: no first window. --no-startup-window does that too, but such
+# a Chrome closes its tabs when told to quit and then stays, which cancelled a
+# restart of the Mac three times (2026-12-25).
 open -g -n -a "${OBU_CHROME_APP:-Google Chrome}" --args \
   --user-data-dir="$DATA" \
   --profile-directory="$PROFILE" \
@@ -374,7 +377,7 @@ open -g -n -a "${OBU_CHROME_APP:-Google Chrome}" --args \
   --no-first-run \
   --no-default-browser-check \
   --disable-features=ChromeWhatsNewUI \
-  --no-startup-window
+  --silent-launch
 
 i=0
 while [ "$i" -lt 60 ]; do
