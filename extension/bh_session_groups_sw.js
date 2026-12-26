@@ -30,7 +30,7 @@ setInterval(() => chrome.runtime.getPlatformInfo(), 20e3);
 // worker script even though the manifest is new (seen 2026-10-10, Chrome 154).
 // Bump it with agent_helpers.py's _GROUPS_API whenever the extension's code
 // changes: the reload also brings a new content script, to pages loaded after it.
-self.bhApi = 14;
+self.bhApi = 15;
 
 const COLORS = ["blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
 
