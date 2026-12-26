@@ -24,7 +24,7 @@ sampling the frontmost app every 0.1 s:
 | the extension, `chrome.windows.create({focused: false})` | never |
 | a background tab when a window exists | never |
 
-So `open-browser-use start` launches with `--no-startup-window` and has the
+So `open-browser-use start` launches with `--silent-launch` and has the
 extension's worker, which runs without a window, open the first one unfocused
 before any daemon asks CDP for a tab. It does the same when Chrome is up but the
 user has closed every window, loading the profile again first when its worker
@@ -423,13 +423,30 @@ session's login page that the user was about to use. `open-browser-use restart`
 now refuses while another session has a tab open, and only `--force`, after
 the user agrees, goes ahead. It quits Chrome with SIGTERM: CDP's
 `Browser.close` closed the tabs and left the process, so three restarts on
-2026-12-11 reported success and changed nothing. Who has a tab open is read from
+2026-12-11 reported success and changed nothing (the start flag, below). Who has a tab open is read from
 the daemon's owners file. It used to be read from upstream's pid files, taken
 for a bare number, and when they held JSON the guard saw nobody (two restarts
 under three other sessions on 2026-12-11). When it cannot be read, the restart
 is refused. Browser-wide settings count the same: turning off
 tab sync once closed every session's groups, because Chrome removes
 account-stored groups from the device when that data type is switched off.
+
+**Chrome must quit when macOS asks.** Until 2026-12-26 it was started with
+`--no-startup-window`. Told to quit, such a Chrome closes its tabs and stays,
+and on 2026-12-25 macOS cancelled a restart three times over it, 45 s each.
+`--silent-launch` opens no window either and quits. Measured on Chrome 159
+(a second Mac), 2026-12-26, started by `open-browser-use start` with the extension,
+after two sessions had worked in it, every window had been closed and a third
+had opened a tab; the quit is the one macOS sends (`NSRunningApplication.terminate`):
+
+| Started with | After the quit | Chrome in front, start to quit |
+|---|---|---|
+| `--no-startup-window` | still running after 10 s (25 s in a bare Chrome) | never |
+| `--silent-launch` | gone in 0.2 s | never |
+
+Loading a profile into the running Chrome still sends `--no-startup-window`
+(docs/profiles.md); that does not keep it from quitting. A page with unsaved
+input does, as in any Chrome: it shows "Leave site?" and waits for the user.
 
 **Not during a shutdown.** macOS quits Chrome early in a restart of the Mac and
 cancels the restart when Chrome comes back, which a relauncher in the author's
