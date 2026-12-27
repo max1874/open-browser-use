@@ -28,7 +28,8 @@ icon.
 
 A session uses the profile of the deepest folder that contains the folder it
 was started in, otherwise `default`. Without the file there are no profiles:
-every session uses whichever profile has the extension, as before.
+every session uses a loaded profile that has the extension, else the last used
+one, which must have it.
 
 ## What Chrome actually does
 
