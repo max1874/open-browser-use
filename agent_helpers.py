@@ -246,17 +246,21 @@ _ipc.log_path(_KEY).touch()
 _ipc.log_path(_bh.NAME).touch()
 
 
+def _targets(type):
+    return [t for t in _orig_cdp("Target.getTargets")["targetInfos"] if t["type"] == type]
+
+
 def _find_groups_workers():
-    infos = _orig_cdp("Target.getTargets")["targetInfos"]
-    return [t for t in infos if t["type"] == "service_worker" and t["url"].endswith(_GROUPS_SW)]
+    return [t for t in _targets("service_worker") if t["url"].endswith(_GROUPS_SW)]
 
 
 def _wait_groups_workers(wake):
     """Our extension's workers, one per Chrome profile that has it. They keep
     themselves running; wake=True still opens (and closes) a background
-    about:blank when there is none, which wakes a worker from before that."""
+    about:blank when there is none, which wakes a worker from before that. Not
+    in a Chrome without a window, which would come to the front for it."""
     workers = _find_groups_workers()
-    if workers or not wake:
+    if workers or not wake or not _targets("page"):
         return workers
     waker = _orig_cdp("Target.createTarget", url="about:blank", background=True)["targetId"]
     try:
@@ -524,8 +528,9 @@ def goto_url(url):
         # The daemon's first tab comes from CDP, which puts it in the last used
         # profile: navigate there and this session would be on the other
         # profile's logins. Without the extension new_tab() says so.
-        sw = _groups_worker()
-        if not sw or (_PROFILE and _context(_bh.current_tab()["targetId"]) != sw["browserContextId"]):
+        here = _context(_bh.current_tab()["targetId"])
+        workers = [_groups_worker()] if _PROFILE else _find_groups_workers()
+        if not any(sw and sw["browserContextId"] == here for sw in workers):
             new_tab()
     return _goto_url(url)
 
