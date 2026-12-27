@@ -355,11 +355,11 @@ def _dir_of(sw):
 
 
 def _load_profile():
-    """Load this session's profile into the running Chrome, without a window; its worker."""
-    r = subprocess.run([_OBU, "load", _PROFILE], capture_output=True, text=True)
+    """Load this session's profile, or without one the last used, into the running Chrome, without a window; its worker."""
+    r = subprocess.run([_OBU, "load", _PROFILE or ""], capture_output=True, text=True)
     if r.returncode:  # e.g. no such profile, or it lacks the extension: says how to fix it
         raise RuntimeError(r.stderr.strip())
-    want, others = _profile_dir(), set()
+    want, others = _PROFILE and _profile_dir(), set()
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         for sw in _find_groups_workers():
@@ -367,14 +367,14 @@ def _load_profile():
                 continue
             try:
                 current = _current(sw)
-                if current and _dir_of(current) == want:
+                if current and (not _PROFILE or _dir_of(current) == want):
                     return current
                 others.add(sw["browserContextId"])
             except Exception:
                 pass  # it is still starting
         time.sleep(0.1)
     raise RuntimeError(
-        f'Chrome loaded the profile "{_PROFILE}", but the Open Browser Use extension of this version did not start in it. Ask the '
+        f'Chrome loaded the profile "{_PROFILE or "last used"}", but the Open Browser Use extension of this version did not start in it. Ask the '
         f'user to look at chrome://extensions in that profile: Developer mode and the extension must be on. If '
         f'they are, `open-browser-use restart` starts Chrome afresh (it refuses while other sessions are attached).')
 
@@ -389,7 +389,7 @@ def _groups_worker(wake=False, open_profile=False):
                 return sw
         except Exception:
             continue
-    return _load_profile() if _PROFILE and open_profile else None
+    return _load_profile() if _SHARED and open_profile else None
 
 
 def _call_groups_worker(fn, *args, wake=False, open_profile=False, sw=None):
@@ -486,7 +486,7 @@ def _context(target_id):
 
 def new_tab(url="about:blank"):
     sw = _groups_worker(wake=True, open_profile=True)
-    if not sw:  # no extension: upstream's tab, ungrouped, in the last used profile
+    if not sw:  # a browser of the session's own, without the extension
         return _new_tab(url)
     # CDP opens tabs only in the last used profile, so the tab comes from this
     # profile's worker. The daemon's own blank tab is reused when it is here,
@@ -520,12 +520,12 @@ _goto_url = _bh.goto_url
 
 
 def goto_url(url):
-    if _PROFILE:
+    if _SHARED:
         # The daemon's first tab comes from CDP, which puts it in the last used
         # profile: navigate there and this session would be on the other
-        # profile's logins.
+        # profile's logins. Without the extension new_tab() says so.
         sw = _groups_worker()
-        if not sw or _context(_bh.current_tab()["targetId"]) != sw["browserContextId"]:
+        if not sw or (_PROFILE and _context(_bh.current_tab()["targetId"]) != sw["browserContextId"]):
             new_tab()
     return _goto_url(url)
 

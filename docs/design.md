@@ -29,7 +29,8 @@ extension's worker, which runs without a window, open the first one unfocused
 before any daemon asks CDP for a tab. It does the same when Chrome is up but the
 user has closed every window, loading the profile again first when its worker
 ended with its last window (docs/profiles.md). Without the extension the
-daemon's first tab still raises Chrome once.
+daemon's first tab still raises Chrome once, and `new_tab()` and `goto_url()`
+stop with how to install it.
 
 ## The wrapper keeps the upstream name
 
@@ -186,7 +187,10 @@ Details that cost a debugging session each:
   path. It cannot be scripted: a synthetic CDP drop reaches the page but not
   the browser ("No dragged path"), and `developerPrivate.loadDirectory` crashed
   Chrome. `open-browser-use` reads the profile's Secure Preferences before a
-  cold start and says so when the extension is missing.
+  cold start and says so when the extension is missing. Nobody read that line
+  (2026-11-28: Chrome 158 had removed the extension from every profile, and
+  agents went on in ungrouped tabs), so since 2026-12-27 an agent's first
+  `new_tab()` or `goto_url()` fails with it instead.
 - **Group colour** is a hash of `BU_NAME`, so a session keeps its colour.
 
 ## Links and forms that open a tab

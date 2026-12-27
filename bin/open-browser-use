@@ -9,7 +9,8 @@
 #   open-browser-use restore-login      put back logins a start saved and Chrome has since lost (backup_logins)
 #
 # PROFILE is a name from Chrome's profile menu ("Work"). A cold start opens the
-# one in OBU_PROFILE, set by the wrapper (docs/profiles.md), else the last used.
+# one in OBU_PROFILE, set by the wrapper (docs/profiles.md), else the last used,
+# as does `load ""`.
 #
 # One long-lived Chrome with its own data directory, listening on a fixed CDP
 # port. All agent sessions share it, so logins persist across sessions and the
@@ -40,7 +41,7 @@ usage() { echo "usage: open-browser-use [start | restart [--force] | load PROFIL
 case "${1:-start}" in
   --version) sed -n 's/.*"version": *"\([^"]*\)".*/open-browser-use \1/p' "$REPO/extension/manifest.json"; exit 0 ;;
   start|restart|restore-login) ;;
-  load) [ -n "${2:-}" ] || usage ;;
+  load) [ $# -eq 2 ] || usage ;;
   reap) [ -x "$BH_PY" ] || exit 0; exec "$BH_PY" -I "$REPO/libexec/reap.py" ;;
   *) usage ;;
 esac
@@ -214,8 +215,8 @@ fi
 if [ "$1" = "load" ]; then
   alive || { echo "open-browser-use: the agent Chrome is not running" >&2; exit 1; }
   dir=$(profile_dir "$2") || exit 1
-  python3 -I - "$DATA/$dir/Secure Preferences" "$EXTENSION" 2>/dev/null <<'PY' || { echo "open-browser-use: the extension is not installed in the Chrome profile \"$2\".
-  Once, in that profile: chrome://extensions → Developer mode → Load unpacked → $EXTENSION" >&2; exit 1; }
+  python3 -I - "$DATA/$dir/Secure Preferences" "$EXTENSION" 2>/dev/null <<'PY' || { echo "open-browser-use: the extension is not installed in the Chrome profile \"$(profile_name "$dir")\".
+  Ask the user to do this once, in that profile of the agent Chrome: chrome://extensions → Developer mode → Load unpacked → $EXTENSION" >&2; exit 1; }
 import json, os, sys
 
 settings = json.load(open(sys.argv[1]))["extensions"]["settings"].values()
